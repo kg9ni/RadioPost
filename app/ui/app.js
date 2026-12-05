@@ -6996,8 +6996,14 @@ function wire() {
   wireTerrain();
   // the channels are the chosen gateway's: another callsign typed has none here
   $("callsign").addEventListener("input", showChannels);
-  // a channel picked, or a station call's dial typed, is tuned at once (W14)
+  // a channel picked, or a station call's dial typed, is tuned at once (W14).
+  // Opening the picker (or focusing Dial) also tunes the current value: after a failed
+  // call the radio lease may have expired, and re-selecting the same frequency used to
+  // skip the tune, so linbpq could resume scanning before the next call.
   $("channel").addEventListener("change", pickChannel);
+  // Do not tune on focus: that moved the dial during a linbpq HF session (KC9MTP
+  // 2026-12-05 05:35Z on PORT 9). Explicit Channel/Dial change still tunes; Aether
+  // must also refuse when another INTERLOCK port is In.
   $("dial").value = kept("dial", "");
   $("dial").addEventListener("input", showTuning);
   $("dial").addEventListener("input", askP2pChance);

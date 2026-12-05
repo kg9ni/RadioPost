@@ -832,7 +832,10 @@ the list. A gateway you blocked is not in it, and one no longer listed keeps onl
 called it on.
 
 1. Pick the **Channel** to call on. RadioPost tunes the radio there at once, before you call, so
-   you can set the radio and the antenna tuner for it. The line under it says what happened:
+   you can set the radio and the antenna tuner for it. Opening **Channel** (or focusing
+   **Dial, MHz** on a station call) does the same for the value already shown: after a call that
+   did not connect, that parks a scanning host again even when the frequency did not change.
+   The line under it says what happened:
    - *✓ Tuned the radio to 7.101 MHz.* Aether set the radio's dial (it reaches the radio over
      CAT, rigctld or FLRig).
    - *Set the radio to 7.101 MHz USB by hand: your modem cannot change the frequency.* Aether
@@ -3811,3 +3814,4 @@ manual in the same commit. The rule is in `CONTRIBUTING.md`.
 | 1.83.0 | 2026-12-05 | Section 18: *A gateway on another modem*, a gateway on Data2G alone, step by step, and on Mercury alone; *More than one modem* opens with a table of the setups (Aether alone, Data2G or Mercury alone, Aether with Mercury, with Data2G, with both, HF and VHF on two radios); *Data2G as well* no longer needs Mercury first. Section 19: *The gateway on its own, and beside the client*: the client registers the gateway and need not stay open; both on one Aether; a client call ends a gateway's scan; with more modems on one radio, stop the gateway before calling from the client. Sections 3 and 17 and the quick reference name the other modems. |
 | 1.84.0 | 2026-12-05 | Section 18: *Aether, Mercury and Data2G on one radio*, the whole set-up in order, with each program's ports, the gateway's Setup for three modems, the log's lines and one `gateway-helpers.bat` that starts all five helpers (new Figure 48; later figures renumbered); *More than one modem*'s table points to it. Sections 8.5 and 18: Data2G 1.0 is a pre-release, v1.0.0-beta1, listed below v0.6.1, which GitHub marks *Latest*; an adapter that prints only its usage, ending `[--fm]`, is from before 0.1.0-beta.49. Section 4: `radiopost update` brings the tools folder up to date. |
 | 1.85.0 | 2026-12-05 | Section 18: *Scanning with more than one modem*, a gateway that scans with Mercury and Data2G on Aether's radio: the scan holds on the dial where one of their calls arrives and starts again 15 s after it ends, with the log's lines; Aether 0.2.0-beta.191 and later keep the radio still while it transmits for another program; how to list the channels, and how long each modem's callers keep trying (Data2G's adapter asks for more tries; Mercury cannot be asked). **Scan these channels** takes the dials of Aether's channels, and other modems may list the same dials; *Aether and Mercury on one radio* and the three-modem set-up clear it only for the first test. |
+| 1.86.0 | 2026-12-05 | §8.2: with Aether as the modem, RadioPost parks a scanning host, listens on the dial before a call, and refuses the call if Aether still says the channel is busy (instead of keying over traffic). |

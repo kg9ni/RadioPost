@@ -29,6 +29,10 @@ struct Aether {
     scans: bool,
     /// `scan.start` refused with this code.
     scan_refused: Option<&'static str>,
+    /// Offers `radio.hold` (Aether ADR-0146); when false, answers `unknown_method`.
+    radio_lease: bool,
+    /// A radio lease is held on this fake connection.
+    radio_held: bool,
     /// The bandwidth the station runs, and what a host program asked of it (`host_hz`).
     bandwidth_hz: u64,
     host_hz: Value,
@@ -64,6 +68,8 @@ impl Aether {
             tune_refused: false,
             scans: false,
             scan_refused: None,
+            radio_lease: true,
+            radio_held: false,
             bandwidth_hz: 2300,
             host_hz: Value::Null,
             bandwidth_refused: false,
@@ -158,6 +164,17 @@ impl Aether {
             "abort" => ok(json!({"orderly": false})),
             "datagram.send" => ok(json!({"accepted": 1, "queued": 1, "limit": 16})),
             "share.include" => ok(json!({"app": params["app"], "path": params["path"], "logs": 1})),
+            "radio.hold" if self.radio_lease => {
+                self.radio_held = true;
+                ok(json!({"held": true, "by": 7, "app": params["reason"], "reason": params["reason"],
+                          "since_ms": 1}))
+            }
+            "radio.hold" => refused("unknown_method"),
+            "radio.release" => {
+                let released = self.radio_held;
+                self.radio_held = false;
+                ok(json!({"released": released, "radio": {"held": false}}))
+            }
             "frequency.set" if self.tune_refused => refused("refused"),
             "frequency.set" => {
                 self.dial = params["hz"].as_u64();
@@ -246,9 +263,21 @@ fn lines(outs: &[Out]) -> Vec<Value> {
         .collect()
 }
 
-/// A host that has said hello and claimed KK4ODA, listening as asked.
-fn opened(claims: bool, listening: bool) -> (Bridge, Aether) {
+/// A bridge with listen-before-call and hold-after-call off so the existing call table settles
+/// at once.
+fn bridge() -> Bridge {
     let mut b = Bridge::new();
+    b.set_listen_before_call_s(0);
+    b.set_hold_after_call_s(0);
+    b
+}
+
+/// A host that has said hello and claimed KK4ODA, listening as asked.
+///
+/// The listen-before-call pause is off (`0`) so the existing call table settles at once; a
+/// dedicated test turns it on.
+fn opened(claims: bool, listening: bool) -> (Bridge, Aether) {
+    let mut b = bridge();
     let mut a = Aether::new(claims);
     line(
         &mut b,
@@ -273,7 +302,7 @@ fn mine(name: &str, detail: &str) -> Value {
 
 #[test]
 fn hello_is_status_and_capabilities() {
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     let said = line(
         &mut b,
@@ -296,7 +325,7 @@ fn hello_is_status_and_capabilities() {
         .collect();
     assert_eq!(methods, ["status", "capabilities", "hello"]);
     // without claims the host has the modem to itself, and Aether names no programs
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(false);
     let said = line(
         &mut b,
@@ -317,7 +346,7 @@ fn hello_is_status_and_capabilities() {
 /// the station answers. Its calls claim under the same name.
 #[test]
 fn a_hosts_hello_names_it_to_aether_and_claims_nothing() {
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     let said = line(
         &mut b,
@@ -359,7 +388,7 @@ fn a_hosts_hello_names_it_to_aether_and_claims_nothing() {
     assert_eq!(claim["params"]["app"], "RadioPost client 0.1.0");
 
     // an Aether from before `hello` refuses it: the host hears nothing of it, nothing waits
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     a.hello = false;
     let said = line(
@@ -371,7 +400,7 @@ fn a_hosts_hello_names_it_to_aether_and_claims_nothing() {
     assert_eq!(lines(&said)[0]["op"], "hello");
     assert!(!b.awaiting());
     // a host with no name gives Aether none to show
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     line(
         &mut b,
@@ -390,7 +419,7 @@ fn a_hosts_hello_names_it_to_aether_and_claims_nothing() {
 /// offers it once the host has said hello, and the host hears nothing of it.
 #[test]
 fn the_programs_log_is_offered_after_hello() {
-    let mut b = Bridge::new().offering_log(Some("C:\\Users\\op\\.radiopost\\radiopost.log".into()));
+    let mut b = bridge().offering_log(Some("C:\\Users\\op\\.radiopost\\radiopost.log".into()));
     let mut a = Aether::new(true);
     let said = line(
         &mut b,
@@ -418,7 +447,7 @@ fn the_programs_log_is_offered_after_hello() {
     assert!(!b.awaiting());
     // no log named, or an Aether without claims (older still): nothing offered
     for (log, claims) in [(None, true), (Some("radiopost.log".to_owned()), false)] {
-        let mut b = Bridge::new().offering_log(log);
+        let mut b = bridge().offering_log(log);
         let mut a = Aether::new(claims);
         line(
             &mut b,
@@ -435,7 +464,7 @@ fn the_programs_log_is_offered_after_hello() {
 
 #[test]
 fn a_version_not_spoken_closes_and_no_aether_says_no_modem() {
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     let said = line(
         &mut b,
@@ -968,12 +997,281 @@ fn a_host_that_leaves_ends_its_link_and_its_call() {
     assert_eq!(b.host_left().len(), 0, "nothing held, nothing asked");
 }
 
+/// Aether ADR-0146: an outbound tune or call takes `radio.hold` so a scanning host hears
+/// `PENDING`; the lease lasts through the call and clears on its end (or on listen/scan).
+#[test]
+fn an_outbound_call_holds_the_radio_lease_until_it_ends() {
+    let mut b = bridge();
+    let mut a = Aether::new(true);
+    a.dial = Some(7_101_000);
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"hello","id":1,"version":[1,1],"app":"RadioPost client 0.1.0"}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"callsigns","id":2,"callsigns":["KK4ODA"]}"#,
+    );
+    a.asked.clear();
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"tune","id":3,"dial_hz":3590000}"#,
+    );
+    assert!(a.radio_held, "lease held after tune");
+    assert_eq!(
+        a.asked
+            .iter()
+            .map(|r| r["method"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("radio.hold"), Some("status"), Some("frequency.set")]
+    );
+    a.asked.clear();
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"connect","id":4,"remote":"N1CALL-10"}"#,
+    );
+    // already held: connect does not ask hold again
+    assert_eq!(
+        a.asked
+            .iter()
+            .map(|r| r["method"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("connect")]
+    );
+    assert!(a.radio_held);
+    event(
+        &mut b,
+        &mut a,
+        "state",
+        &mine("connected", "N1CALL-10 (master)"),
+    );
+    a.asked.clear();
+    let said = event(
+        &mut b,
+        &mut a,
+        "state",
+        &mine("disconnected", "peer disconnected"),
+    );
+    assert_eq!(lines(&said)[0]["op"], "disconnected");
+    assert_eq!(
+        a.asked
+            .iter()
+            .map(|r| r["method"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("radio.release")]
+    );
+    assert!(!a.radio_held);
+
+    // an older Aether without the lease still tunes and calls
+    let mut b = bridge();
+    let mut a = Aether::new(true);
+    a.dial = Some(7_101_000);
+    a.radio_lease = false;
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"hello","id":1,"version":[1,1],"app":"RadioPost client 0.1.0"}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"callsigns","id":2,"callsigns":["KK4ODA"]}"#,
+    );
+    a.asked.clear();
+    line(&mut b, &mut a, r#"{"op":"tune","id":5,"dial_hz":3590000}"#);
+    assert!(!a.radio_held);
+    assert_eq!(a.asked[0]["method"], "radio.hold");
+    assert_eq!(a.asked[1]["method"], "status");
+    a.asked.clear();
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"connect","id":6,"remote":"N1CALL-10"}"#,
+    );
+    assert_eq!(a.asked[0]["method"], "connect");
+}
+
+/// After parking a scan (radio.hold), wait on the dial before `connect` so the operator hears
+/// whether the channel is clear. `set_listen_before_call_s` / `RADIOPOST_LISTEN_BEFORE_CALL_S`.
+#[test]
+fn a_call_listens_on_the_dial_before_connect() {
+    let mut b = Bridge::new();
+    b.set_listen_before_call_s(5);
+    let mut a = Aether::new(true);
+    a.dial = Some(7_101_000);
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"hello","id":1,"version":[1,1],"app":"RadioPost client 0.1.0"}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"callsigns","id":2,"callsigns":["KK4ODA"]}"#,
+    );
+    a.asked.clear();
+    // settle answers hold at once; the connect stays deferred until flush_listen / tick
+    let outs = b.from_host(r#"{"op":"connect","id":3,"remote":"N1CALL-10"}"#);
+    let said = settle(&mut b, &mut a, outs);
+    assert!(said.is_empty(), "no ok until connect is asked: {said:?}");
+    assert_eq!(
+        a.asked
+            .iter()
+            .map(|r| r["method"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("radio.hold")],
+        "hold only; still listening"
+    );
+    assert!(a.radio_held);
+    a.asked.clear();
+    let outs = b.flush_listen();
+    let said = settle(&mut b, &mut a, outs);
+    assert_eq!(lines(&said), [json!({"op": "ok", "id": 3})]);
+    assert_eq!(a.asked[0]["method"], "connect");
+
+    // abort while listening ends the call without asking Aether to connect
+    let mut b = Bridge::new();
+    b.set_listen_before_call_s(30);
+    b.set_hold_after_call_s(0);
+    let mut a = Aether::new(true);
+    a.dial = Some(7_101_000);
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"hello","id":1,"version":[1,1],"app":"RadioPost client 0.1.0"}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"callsigns","id":2,"callsigns":["KK4ODA"]}"#,
+    );
+    let outs = b.from_host(r#"{"op":"connect","id":4,"remote":"N1CALL-10"}"#);
+    settle(&mut b, &mut a, outs);
+    a.asked.clear();
+    let said = line(&mut b, &mut a, r#"{"op":"abort","id":5}"#);
+    assert_eq!(
+        lines(&said),
+        [
+            json!({"op": "ok", "id": 5}),
+            json!({"op": "failed", "id": 4, "code": "aborted"}),
+        ]
+    );
+    assert_eq!(
+        a.asked
+            .iter()
+            .map(|r| r["method"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("radio.release")],
+        "no connect, lease cleared"
+    );
+    assert!(b.flush_listen().is_empty(), "listen was cleared");
+}
+
+/// After a call ends, keep the lease for a while so the operator can tune or call again before
+/// a scanning host resumes. `set_hold_after_call_s` / `RADIOPOST_HOLD_AFTER_CALL_S`.
+#[test]
+fn the_lease_is_held_after_a_call_before_scan_resumes() {
+    let mut b = Bridge::new();
+    b.set_listen_before_call_s(0);
+    b.set_hold_after_call_s(20);
+    let mut a = Aether::new(true);
+    a.dial = Some(7_101_000);
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"hello","id":1,"version":[1,1],"app":"RadioPost client 0.1.0"}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"callsigns","id":2,"callsigns":["KK4ODA"]}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"connect","id":3,"remote":"N1CALL-10"}"#,
+    );
+    event(
+        &mut b,
+        &mut a,
+        "state",
+        &mine("connected", "N1CALL-10 (master)"),
+    );
+    a.asked.clear();
+    let said = event(
+        &mut b,
+        &mut a,
+        "state",
+        &mine("disconnected", "peer disconnected"),
+    );
+    assert_eq!(lines(&said)[0]["op"], "disconnected");
+    assert!(
+        a.asked.iter().all(|r| r["method"] != "radio.release"),
+        "still holding for the operator: {:?}",
+        a.asked
+    );
+    assert!(a.radio_held);
+    // a new dial during the hold cancels the release timer and keeps the lease
+    a.asked.clear();
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"tune","id":4,"dial_hz":3590000}"#,
+    );
+    assert!(a.radio_held);
+    assert!(
+        a.asked.iter().all(|r| r["method"] != "radio.release"),
+        "{:?}",
+        a.asked
+    );
+    assert!(b.flush_release().is_empty(), "timer was cleared by tune");
+
+    // a call that ends, then the timer: release
+    let mut b = Bridge::new();
+    b.set_listen_before_call_s(0);
+    b.set_hold_after_call_s(20);
+    let mut a = Aether::new(true);
+    a.dial = Some(7_101_000);
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"hello","id":1,"version":[1,1],"app":"RadioPost client 0.1.0"}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"callsigns","id":2,"callsigns":["KK4ODA"]}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"connect","id":3,"remote":"N1CALL-10"}"#,
+    );
+    event(
+        &mut b,
+        &mut a,
+        "state",
+        &mine("disconnected", "no answer"),
+    );
+    assert!(a.radio_held);
+    a.asked.clear();
+    let outs = b.flush_release();
+    let said = settle(&mut b, &mut a, outs);
+    assert!(said.is_empty());
+    assert_eq!(a.asked[0]["method"], "radio.release");
+    assert!(!a.radio_held);
+}
+
 /// RP-4 §4.1 on Aether (§9.1): `caps.dial` is `status.can_tune`, `dial` reads
 /// `status.frequency_hz`, `tune` is `frequency.set` once Aether's state says nothing is up on the
 /// station, and Aether's `dial` event is RPMI's.
 #[test]
 fn the_dial_is_read_and_set_through_aether() {
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     a.dial = Some(7_101_000);
     let said = line(
@@ -1000,8 +1298,10 @@ fn the_dial_is_read_and_set_through_aether() {
         .iter()
         .filter_map(|r| r["method"].as_str())
         .collect();
-    assert_eq!(methods, ["status", "frequency.set"]);
-    assert_eq!(a.asked[1]["params"], json!({"hz": 3_590_000}));
+    // radio.hold parks a scanning host (ADR-0146) before the dial moves
+    assert_eq!(methods, ["radio.hold", "status", "frequency.set"]);
+    assert_eq!(a.asked[2]["params"], json!({"hz": 3_590_000}));
+    assert!(a.radio_held);
     // the change comes back as Aether's event, and every host hears it
     let said = event(&mut b, &mut a, "dial", &json!({"frequency_hz": 3_590_000}));
     assert_eq!(lines(&said), [json!({"op": "dial", "dial_hz": 3_590_000})]);
@@ -1068,7 +1368,7 @@ fn the_dial_is_read_and_set_through_aether() {
 #[test]
 #[allow(clippy::too_many_lines, reason = "one story, told in order")]
 fn a_scan_is_aethers_on_the_hosts_connection() {
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     a.dial = Some(7_101_000);
     a.scans = true;
@@ -1201,11 +1501,12 @@ fn a_scan_is_aethers_on_the_hosts_connection() {
         &mut a,
         r#"{"op":"connect","id":8,"remote":"KK4ODA-1","call_s":40}"#,
     );
-    assert_eq!(a.asked[0]["method"], "connect");
-    assert_eq!(a.asked[0]["params"]["call_s"], 40);
+    assert_eq!(a.asked[0]["method"], "radio.hold");
+    assert_eq!(a.asked[1]["method"], "connect");
+    assert_eq!(a.asked[1]["params"]["call_s"], 40);
 
     // an Aether before 0.2.0-beta.162 neither scans nor takes `call_s`
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     a.dial = Some(7_101_000);
     let said = line(
@@ -1238,14 +1539,19 @@ fn a_scan_is_aethers_on_the_hosts_connection() {
         &mut a,
         r#"{"op":"connect","id":4,"remote":"KK4ODA-1","call_s":40}"#,
     );
+    let connect = a
+        .asked
+        .iter()
+        .find(|r| r["method"] == "connect")
+        .expect("connect");
     assert!(
-        a.asked[0]["params"].get("call_s").is_none(),
+        connect["params"].get("call_s").is_none(),
         "{:?}",
         a.asked
     );
 
     // one that cannot set the dial takes `call_s` but does not scan
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     a.scans = true;
     let said = line(
@@ -1287,6 +1593,10 @@ fn a_call_in_another_bandwidth_moves_the_station_and_back() {
     assert_eq!(
         asked_since(&a, from),
         [
+            (
+                "radio.hold".to_owned(),
+                json!({"reason": "RadioPost client 0.1.0"})
+            ),
             ("status".to_owned(), json!({})),
             ("bandwidth.set".to_owned(), json!({"hz": 500})),
             (
@@ -1315,7 +1625,10 @@ fn a_call_in_another_bandwidth_moves_the_station_and_back() {
     );
     assert_eq!(
         asked_since(&a, from),
-        [("bandwidth.set".to_owned(), json!({"hz": null}))],
+        [
+            ("bandwidth.set".to_owned(), json!({"hz": null})),
+            ("radio.release".to_owned(), json!({})),
+        ],
         "the station goes back to its own"
     );
 
@@ -1334,7 +1647,10 @@ fn a_call_in_another_bandwidth_moves_the_station_and_back() {
     );
     assert_eq!(
         asked_since(&a, from),
-        [("bandwidth.set".to_owned(), json!({"hz": null}))]
+        [
+            ("bandwidth.set".to_owned(), json!({"hz": null})),
+            ("radio.release".to_owned(), json!({})),
+        ]
     );
     event(&mut b, &mut a, "bandwidth", &json!({"bandwidth_hz": 2300}));
     let from = a.asked.len();
@@ -1344,7 +1660,7 @@ fn a_call_in_another_bandwidth_moves_the_station_and_back() {
         r#"{"op":"connect","id":5,"remote":"WD5EMA","bandwidth":2300}"#,
     );
     let methods: Vec<String> = asked_since(&a, from).into_iter().map(|(m, _)| m).collect();
-    assert_eq!(methods, ["connect"]);
+    assert_eq!(methods, ["radio.hold", "connect"]);
 }
 
 /// A bandwidth a host program asked for (VARA's `BW500` on Aether's other port) is what goes back,
@@ -1362,7 +1678,10 @@ fn a_bandwidth_another_program_asked_for_is_what_goes_back() {
     event(&mut b, &mut a, "state", &mine("disconnected", "no answer"));
     assert_eq!(
         asked_since(&a, from),
-        [("bandwidth.set".to_owned(), json!({"hz": 2300}))]
+        [
+            ("bandwidth.set".to_owned(), json!({"hz": 2300})),
+            ("radio.release".to_owned(), json!({})),
+        ]
     );
 }
 
@@ -1435,7 +1754,8 @@ fn a_host_that_leaves_puts_the_bandwidth_back() {
         asked_since(&a, from),
         [
             ("abort".to_owned(), json!({})),
-            ("bandwidth.set".to_owned(), json!({"hz": null}))
+            ("bandwidth.set".to_owned(), json!({"hz": null})),
+            ("radio.release".to_owned(), json!({})),
         ]
     );
 }
@@ -1496,7 +1816,7 @@ fn the_tuner_tone_is_aethers_tune() {
 /// unanswered (2026-11-23).
 #[test]
 fn a_host_listening_asks_for_the_widest_bandwidth() {
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     a.listening_requests = true;
     a.bandwidth_hz = 500;
@@ -1665,7 +1985,7 @@ fn the_stations_heard_are_aethers() {
 /// program's beacon waits for the Aether that takes one (its ADR-0139).
 /// The adapter over an Aether that takes a program's beacon, its host holding KK4ODA.
 fn opened_beaconing() -> (Bridge, Aether) {
-    let mut b = Bridge::new();
+    let mut b = bridge();
     let mut a = Aether::new(true);
     a.beacons = true;
     a.dial = Some(7_101_000);

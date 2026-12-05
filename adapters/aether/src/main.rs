@@ -4,11 +4,18 @@
 //! ```text
 //! radiopost-aether [--listen 127.0.0.1:8600] [--aether ws://127.0.0.1:8515/v1]
 //! ```
+//!
+//! `RADIOPOST_LISTEN_BEFORE_CALL_S` (default 5; `0` skips) is how many seconds the adapter
+//! waits on the dial after parking a scan before an outbound call goes out.
+//! `RADIOPOST_HOLD_AFTER_CALL_S` (default 15; `0` releases at once) is how long the lease stays
+//! after a call so the operator can retry before scanning resumes.
 
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: radiopost-aether [--listen 127.0.0.1:8600] [--aether ws://127.0.0.1:8515/v1]";
+    "usage: radiopost-aether [--listen 127.0.0.1:8600] [--aether ws://127.0.0.1:8515/v1]\n\
+     RADIOPOST_LISTEN_BEFORE_CALL_S: seconds to listen before a call (default 5; 0 = none)\n\
+     RADIOPOST_HOLD_AFTER_CALL_S: seconds to hold the dial after a call (default 15; 0 = none)";
 
 fn main() -> ExitCode {
     let mut listen = format!("127.0.0.1:{}", rpmi::DEFAULT_PORT);
@@ -27,9 +34,14 @@ fn main() -> ExitCode {
     }
     let note: radiopost_aether::serve::Note =
         std::sync::Arc::new(|line: &str| eprintln!("radiopost-aether: {line}"));
+    let listen_s = radiopost_aether::bridge::listen_before_call_s();
+    let hold_s = radiopost_aether::bridge::hold_after_call_s();
     match radiopost_aether::serve::listen_noting(&listen, &aether, note, None) {
         Ok(at) => {
-            eprintln!("radiopost-aether: RPMI on {at}, Aether at {aether}");
+            eprintln!(
+                "radiopost-aether: RPMI on {at}, Aether at {aether}, \
+                 listen-before-call {listen_s}s, hold-after-call {hold_s}s"
+            );
             loop {
                 std::thread::park();
             }

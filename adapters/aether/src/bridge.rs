@@ -19,6 +19,20 @@
 //! the connection (Aether's ADR-0129): the bridge tells the host when Aether ends it for another
 //! reason, and passes `connect`'s `call_s` on.
 //!
+//! An outbound tune or call takes Aether's radio lease first (`radio.hold`, its ADR-0146) so a
+//! scanning host on the VARA port (linbpq) hears `PENDING` and parks its dial; the lease clears
+//! after a dial-only tune, when a call fails or a session ends, or when this host leaves. An
+//! older Aether without the lease answers `unknown_method` once; the bridge then skips it.
+//!
+//! Before an outbound `connect` goes to Aether, the bridge waits
+//! [`listen_before_call_s`] seconds on the dial (lease held) so the operator hears whether the
+//! channel is clear after leaving a scan. `RADIOPOST_LISTEN_BEFORE_CALL_S` sets the seconds
+//! (default 5; `0` skips the wait).
+//!
+//! After a call ends, the lease stays held for [`hold_after_call_s`] seconds so the operator can
+//! tune or call again before a scanning host resumes. `RADIOPOST_HOLD_AFTER_CALL_S` sets that
+//! pause (default 15; `0` releases at once). A new tune or call, or `listen` / `scan`, clears it.
+//!
 //! A call in a bandwidth the station is not running moves the station there first
 //! (`bandwidth.set`) and back once the call or its link has ended, or the host has left: the
 //! bandwidth, like the dial, is the whole station's (RP-4 §1.1). While the host listens, the
@@ -32,12 +46,35 @@
 //! is that program's link, and its station is not told to this host (§1.1).
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use rpmi::base64;
 use rpmi::wire::{
     Caps, Message, Request, VERSION, admit, answer, answer_with, error, parse_line, speaks,
 };
 use serde_json::{Value, json};
+
+/// Seconds to listen on the dial after parking a scan and before placing a call.
+///
+/// `RADIOPOST_LISTEN_BEFORE_CALL_S` overrides the default (5). `0` means call at once.
+#[must_use]
+pub fn listen_before_call_s() -> u64 {
+    std::env::var("RADIOPOST_LISTEN_BEFORE_CALL_S")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(5)
+}
+
+/// Seconds to keep the radio lease after a call ends before a scanning host may resume.
+///
+/// `RADIOPOST_HOLD_AFTER_CALL_S` overrides the default (15). `0` releases at once.
+#[must_use]
+pub fn hold_after_call_s() -> u64 {
+    std::env::var("RADIOPOST_HOLD_AFTER_CALL_S")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(15)
+}
 
 /// What the bridge asks of the program that drives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -129,7 +166,36 @@ enum Waiting {
         rid: Option<Value>,
         aether_ref: String,
     },
+    /// Park a scanning host (`radio.hold`, Aether ADR-0146), then the tune or call.
+    RadioHold {
+        next: AfterHold,
+    },
     Nothing,
+}
+
+/// What to ask Aether once a radio lease is held (or skipped on an older modem).
+#[derive(Debug)]
+enum AfterHold {
+    Tune {
+        rid: Option<Value>,
+        hz: u64,
+    },
+    Connect {
+        rid: Option<Value>,
+        params: Value,
+    },
+    BandwidthStatus {
+        rid: Option<Value>,
+        hz: i64,
+        params: Value,
+    },
+}
+
+/// A deferred outbound connect waiting out [`Bridge::listen_s`] on the dial.
+#[derive(Debug)]
+struct ListenCall {
+    rid: Option<Value>,
+    params: Value,
 }
 
 /// A call the host placed, not yet connected or failed.
@@ -210,6 +276,20 @@ pub struct Bridge {
     /// Scan requests not yet answered: Aether's `scan` events meanwhile are their own echo.
     scan_asking: u32,
     log: Option<String>,
+    /// This connection holds Aether's radio lease (ADR-0146): a scanning host hears `PENDING`.
+    radio_held: bool,
+    /// Aether offers `radio.hold`; false after `unknown_method` / `unsupported` (older builds).
+    radio_lease: bool,
+    /// Seconds to wait on the dial after a lease (or bandwidth move) before `connect` goes out.
+    listen_s: u64,
+    /// When set, wait until this instant before placing [`Self::listen_call`].
+    listen_until: Option<Instant>,
+    /// The outbound `connect` to ask once [`Self::listen_until`] has passed.
+    listen_call: Option<ListenCall>,
+    /// Seconds to keep the lease after a call ends ([`hold_after_call_s`]).
+    hold_after_s: u64,
+    /// When set, release the lease once this instant has passed (scan may resume).
+    release_until: Option<Instant>,
 }
 
 /// RP-4 §9.1: what an entry of Aether's stations heard (`heard.list`, a `heard` event's data)
@@ -371,7 +451,12 @@ impl Bridge {
     /// A host just connected; Aether reachable.
     #[must_use]
     pub fn new() -> Bridge {
-        Bridge::default()
+        Bridge {
+            radio_lease: true,
+            listen_s: listen_before_call_s(),
+            hold_after_s: hold_after_call_s(),
+            ..Bridge::default()
+        }
     }
 
     /// A host connected while Aether cannot be reached: every request after `hello` is answered
@@ -380,7 +465,188 @@ impl Bridge {
     pub fn without_modem() -> Bridge {
         Bridge {
             modem_lost: true,
+            radio_lease: true,
+            listen_s: listen_before_call_s(),
+            hold_after_s: hold_after_call_s(),
             ..Bridge::default()
+        }
+    }
+
+    /// Seconds to listen on the dial before an outbound call (default from
+    /// [`listen_before_call_s`]). `0` places the call at once.
+    pub fn set_listen_before_call_s(&mut self, seconds: u64) {
+        self.listen_s = seconds;
+    }
+
+    /// Seconds to keep the lease after a call ends (default from [`hold_after_call_s`]).
+    /// `0` releases as soon as the call ends.
+    pub fn set_hold_after_call_s(&mut self, seconds: u64) {
+        self.hold_after_s = seconds;
+    }
+
+    /// Advance deferred waits: listen-before-call, then hold-after-call release. The serve loop
+    /// calls this every poll so the waits do not block WebSocket pings or host lines.
+    pub fn tick(&mut self) -> Vec<Out> {
+        let mut out = Vec::new();
+        if self
+            .listen_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.place_listened_call(&mut out);
+        }
+        if self
+            .release_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.release_radio(&mut out);
+        }
+        out
+    }
+
+    /// End a deferred listen wait at once and place the call (tests), or no-op when none waits.
+    pub fn flush_listen(&mut self) -> Vec<Out> {
+        if self.listen_call.is_none() {
+            return Vec::new();
+        }
+        self.listen_until = Some(Instant::now());
+        self.tick()
+    }
+
+    /// End a deferred hold-after-call wait at once and release (tests), or no-op when none waits.
+    pub fn flush_release(&mut self) -> Vec<Out> {
+        if self.release_until.is_none() {
+            return Vec::new();
+        }
+        self.release_until = Some(Instant::now());
+        self.tick()
+    }
+
+    /// Drop a deferred listen without calling; used when the host aborts or leaves.
+    fn clear_listen(&mut self) {
+        self.listen_until = None;
+        self.listen_call = None;
+    }
+
+    /// Drop a deferred release wait without releasing (a new tune or call will keep the lease).
+    fn clear_release_wait(&mut self) {
+        self.release_until = None;
+    }
+
+    /// Place the deferred `connect`, or nothing when the wait was already cleared.
+    fn place_listened_call(&mut self, out: &mut Vec<Out>) {
+        self.listen_until = None;
+        let Some(ListenCall { rid, params }) = self.listen_call.take() else {
+            return;
+        };
+        out.push(self.ask("connect", params, Waiting::Connect { rid }));
+    }
+
+    /// Wait [`Self::listen_s`] on the dial (lease held) before asking Aether to `connect`.
+    fn schedule_connect(&mut self, rid: Option<Value>, params: Value, out: &mut Vec<Out>) {
+        self.clear_release_wait();
+        if self.listen_s == 0 {
+            out.push(self.ask("connect", params, Waiting::Connect { rid }));
+            return;
+        }
+        self.listen_until = Some(Instant::now() + Duration::from_secs(self.listen_s));
+        self.listen_call = Some(ListenCall { rid, params });
+    }
+
+    /// After a call ends: wait [`Self::hold_after_s`] with the lease held, or release now.
+    fn after_call_release(&mut self, out: &mut Vec<Out>) {
+        if !self.radio_held {
+            return;
+        }
+        if self.hold_after_s == 0 {
+            self.release_radio(out);
+            return;
+        }
+        self.release_until = Some(Instant::now() + Duration::from_secs(self.hold_after_s));
+    }
+
+    /// Take Aether's radio lease if needed, then continue with `next` (ADR-0146).
+    fn ensure_radio_hold(&mut self, next: AfterHold, out: &mut Vec<Out>) {
+        // a retry or another dial while the hold-after-call timer runs: keep the lease
+        self.clear_release_wait();
+        if self.radio_held || !self.radio_lease {
+            self.after_radio_hold(next, out);
+            return;
+        }
+        let reason = if self.app.is_empty() {
+            "RadioPost".to_owned()
+        } else {
+            self.app.clone()
+        };
+        out.push(self.ask(
+            "radio.hold",
+            json!({"reason": reason}),
+            Waiting::RadioHold { next },
+        ));
+    }
+
+    /// Continue a tune or call after the lease is held, skipped, or already ours.
+    fn after_radio_hold(&mut self, next: AfterHold, out: &mut Vec<Out>) {
+        match next {
+            AfterHold::Tune { rid, hz } => {
+                out.push(self.ask("status", json!({}), Waiting::TuneStatus { rid, hz }));
+            }
+            AfterHold::Connect { rid, params } => {
+                // listen on the dial before the call goes out (after leaving a scan)
+                self.schedule_connect(rid, params, out);
+            }
+            AfterHold::BandwidthStatus { rid, hz, params } => {
+                out.push(self.ask(
+                    "status",
+                    json!({}),
+                    Waiting::BandwidthStatus { rid, hz, params },
+                ));
+            }
+        }
+    }
+
+    /// Clear a lease this connection holds so a scanning host may resume (at once).
+    fn release_radio(&mut self, out: &mut Vec<Out>) {
+        self.clear_release_wait();
+        if !self.radio_held {
+            return;
+        }
+        self.radio_held = false;
+        if self.radio_lease && !self.modem_lost {
+            out.push(self.ask("radio.release", json!({}), Waiting::Nothing));
+        }
+    }
+
+    /// A `radio.hold` answer: take the lease and continue, or skip it on an older Aether.
+    fn on_radio_hold(
+        &mut self,
+        next: AfterHold,
+        (ok, code, message): (bool, &str, &str),
+        out: &mut Vec<Out>,
+    ) {
+        if ok {
+            self.radio_held = true;
+            self.after_radio_hold(next, out);
+            return;
+        }
+        if matches!(code, "unknown_method" | "unsupported") {
+            // older Aether: tune and call without parking a scanning host
+            self.radio_lease = false;
+            self.after_radio_hold(next, out);
+            return;
+        }
+        let (rpmi, text) = if code == "busy" {
+            ("busy", message.to_owned())
+        } else {
+            ("refused", message.to_owned())
+        };
+        match next {
+            AfterHold::Tune { rid, .. } => {
+                out.push(Out::Host(error(rid.as_ref(), rpmi, &text)));
+            }
+            AfterHold::Connect { rid, .. } | AfterHold::BandwidthStatus { rid, .. } => {
+                self.call = None;
+                out.push(Out::Host(error(rid.as_ref(), rpmi, &text)));
+            }
         }
     }
 
@@ -641,8 +907,8 @@ impl Bridge {
                     let text = "a link or a call is up on the station";
                     out.push(Out::Host(error(rid_ref, "busy", text)));
                 } else {
-                    // another program's call is no event of Aether's: its state says so
-                    out.push(self.ask("status", json!({}), Waiting::TuneStatus { rid, hz }));
+                    // park a scanning host first (ADR-0146), then read idle and set the dial
+                    self.ensure_radio_hold(AfterHold::Tune { rid, hz }, out);
                 }
             }
             _ => {}
@@ -704,6 +970,10 @@ impl Bridge {
         rid: Option<Value>,
         out: &mut Vec<Out>,
     ) {
+        // starting or clearing a scan: not mid-call, so a dial-only lease can end
+        if self.call.is_none() && self.link.is_none() {
+            self.release_radio(out);
+        }
         if !self.scans {
             let text = "this Aether does not scan: it cannot set the radio's dial, or is older \
                         than 0.2.0-beta.162";
@@ -759,6 +1029,7 @@ impl Bridge {
     }
 
     fn on_abort(&mut self, link: Option<&str>, rid: Option<Value>, out: &mut Vec<Out>) {
+        let listening = link.is_none() && self.listen_call.is_some();
         let under_way = match link {
             Some(l) => self.link.as_ref().is_some_and(|x| x.id == l),
             None => self.call.as_mut().is_some_and(|c| {
@@ -773,7 +1044,19 @@ impl Bridge {
                     Waiting::BandwidthStatus { .. } | Waiting::BandwidthSet { .. }
                 )
             });
-        if under_way && moving {
+        if under_way && listening {
+            // still listening on the dial: nothing went to Aether yet
+            let call_id = self.call.take().and_then(|c| c.id);
+            self.clear_listen();
+            Self::ok(rid.as_ref(), out);
+            out.push(Out::Host(answer_with(
+                "failed",
+                call_id.as_ref(),
+                &[("code", "aborted".into()), ("text", "aborted".into())],
+            )));
+            self.restore_bandwidth(out);
+            self.after_call_release(out);
+        } else if under_way && moving {
             // nothing is out at Aether yet: the call ends once the station has moved
             Self::ok(rid.as_ref(), out);
         } else if under_way {
@@ -962,12 +1245,11 @@ impl Bridge {
         match moving {
             // another program's call is no event of Aether's: its state says so, and what a host
             // program asked of the bandwidth is what goes back after
-            Some(hz) => out.push(self.ask(
-                "status",
-                json!({}),
-                Waiting::BandwidthStatus { rid, hz, params },
-            )),
-            None => out.push(self.ask("connect", params, Waiting::Connect { rid })),
+            Some(hz) => self.ensure_radio_hold(
+                AfterHold::BandwidthStatus { rid, hz, params },
+                out,
+            ),
+            None => self.ensure_radio_hold(AfterHold::Connect { rid, params }, out),
         }
     }
 
@@ -991,6 +1273,7 @@ impl Bridge {
         if let Some((code, text)) = refusal {
             self.call = None;
             out.push(Out::Host(error(rid.as_ref(), code, &text)));
+            self.after_call_release(out);
             return;
         }
         if self.call.as_ref().is_some_and(|c| c.aborted) {
@@ -1002,6 +1285,7 @@ impl Bridge {
                 rid.as_ref(),
                 &[("code", "aborted".into()), ("text", "aborted".into())],
             )));
+            self.after_call_release(out);
             return;
         }
         let before = result["bandwidth"]["host_hz"].clone();
@@ -1027,6 +1311,7 @@ impl Bridge {
             // Aether stays where it is while anything is under way on the air
             self.call = None;
             out.push(Out::Host(error(rid.as_ref(), "busy", message)));
+            self.after_call_release(out);
             return;
         }
         self.restore_bandwidth = Some(before);
@@ -1040,9 +1325,11 @@ impl Bridge {
                 &[("code", "aborted".into()), ("text", "aborted".into())],
             )));
             self.restore_bandwidth(out);
+            self.after_call_release(out);
             return;
         }
-        out.push(self.ask("connect", params, Waiting::Connect { rid }));
+        // bandwidth moved: listen on the dial before the call goes out
+        self.schedule_connect(rid, params, out);
     }
 
     /// A WebSocket message from Aether.
@@ -1203,9 +1490,16 @@ impl Bridge {
                     if self.restore_bandwidth.is_none() {
                         self.listen_bandwidth(&mut out);
                     }
+                    // listening for inbound: free a lease taken for a dial pick with no call yet
+                    if on && self.call.is_none() && self.link.is_none() {
+                        self.release_radio(&mut out);
+                    }
                 } else {
                     out.push(Out::Host(error(rid.as_ref(), "refused", &message)));
                 }
+            }
+            Waiting::RadioHold { next } => {
+                self.on_radio_hold(next, (ok, &code, &message), &mut out);
             }
             Waiting::Connect { rid } => {
                 if ok {
@@ -1218,6 +1512,7 @@ impl Bridge {
                         &message,
                     )));
                     self.restore_bandwidth(&mut out);
+                    self.after_call_release(&mut out);
                 }
             }
             Waiting::BandwidthStatus { rid, hz, params } => {
@@ -1296,9 +1591,11 @@ impl Bridge {
             Waiting::TuneStatus { rid, hz } => {
                 if !ok {
                     out.push(Out::Host(error(rid.as_ref(), "refused", &message)));
+                    self.release_radio(&mut out);
                 } else if result["state"].as_str().is_some_and(|s| s != "idle") {
                     let text = "a link or a call is up on the station";
                     out.push(Out::Host(error(rid.as_ref(), "busy", text)));
+                    self.release_radio(&mut out);
                 } else {
                     let params = json!({"hz": hz});
                     out.push(self.ask("frequency.set", params, Waiting::Tune { rid }));
@@ -1334,7 +1631,19 @@ impl Bridge {
                     out.push(Out::Host(error(rid.as_ref(), "refused", &message)));
                 }
             }
-            Waiting::Tune { rid } | Waiting::Tone { rid } => {
+            Waiting::Tune { rid } => {
+                if ok {
+                    Self::ok(rid.as_ref(), &mut out);
+                    // keep the lease through a following connect (gateway/client tune-then-call);
+                    // listen or scan, or the call's end, clears it
+                } else {
+                    out.push(Out::Host(error(rid.as_ref(), "refused", &message)));
+                    if self.call.is_none() && self.link.is_none() {
+                        self.release_radio(&mut out);
+                    }
+                }
+            }
+            Waiting::Tone { rid } => {
                 if ok {
                     Self::ok(rid.as_ref(), &mut out);
                 } else {
@@ -1644,6 +1953,7 @@ impl Bridge {
                     )));
                     self.update_busy(out);
                     self.restore_bandwidth(out);
+                    self.after_call_release(out);
                 } else if let Some(call) = self.call.take() {
                     let mut m = answer_with(
                         "failed",
@@ -1659,6 +1969,7 @@ impl Bridge {
                     }
                     out.push(Out::Host(m));
                     self.restore_bandwidth(out);
+                    self.after_call_release(out);
                 }
             }
             _ => {}
@@ -1719,17 +2030,21 @@ impl Bridge {
     pub fn host_left(&mut self) -> Vec<Out> {
         let link = self.link.take().is_some();
         let call = self.call.take().is_some();
+        let listening = self.listen_call.is_some();
+        self.clear_listen();
         let mut out = Vec::new();
         if self.modem_lost {
             return out;
         }
-        if link || call {
+        // a deferred listen never reached Aether: release only; otherwise abort what is on air
+        if (link || call) && !listening {
             out.push(self.ask("abort", json!({}), Waiting::Nothing));
         }
         // a call it moved the station for: the station goes back once the abort has ended it,
         // and it no longer listens (Aether drops the connection's request with it too)
         self.listening = false;
         self.restore_bandwidth(&mut out);
+        self.release_radio(&mut out);
         out
     }
 
@@ -1745,8 +2060,11 @@ impl Bridge {
         let text = format!("Aether went away: {why}");
         let mut out = Vec::new();
         self.modem_lost = true;
-        // an Aether that comes back starts from its own settings
+        // an Aether that comes back starts from its own settings; the WebSocket drop clears a lease
         self.restore_bandwidth = None;
+        self.radio_held = false;
+        self.clear_listen();
+        self.clear_release_wait();
         if let Some(l) = self.link.take() {
             out.push(Out::Host(answer_with(
                 "disconnected",
@@ -1787,6 +2105,11 @@ impl Bridge {
                 | Waiting::Status { rid }
                 | Waiting::Stations { rid }
                 | Waiting::Beacon { rid, .. } => rid,
+                Waiting::RadioHold { next } => match next {
+                    AfterHold::Tune { rid, .. }
+                    | AfterHold::Connect { rid, .. }
+                    | AfterHold::BandwidthStatus { rid, .. } => rid,
+                },
                 Waiting::Nothing => None,
             };
             if rid.is_some() {

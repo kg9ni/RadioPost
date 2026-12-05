@@ -293,6 +293,8 @@ fn run(
         } else {
             thread::sleep(POLL);
         }
+        // listen-before-call: place a deferred connect once its seconds on the dial are up
+        outs.extend(bridge.tick());
         loop {
             match rx.try_recv() {
                 Ok(FromHost::Line(line)) => match std::str::from_utf8(&line) {

@@ -763,12 +763,14 @@ impl Modem {
         let Event::Dial { dial_hz: was, .. } = self.ask(&read)? else {
             return Err("the modem did not say where its dial is".into());
         };
-        if was == hz {
-            return Ok(None);
-        }
+        // always ask `tune`, even when the dial is already here: the Aether adapter re-takes
+        // radio.hold (ADR-0146) so a scanning host stays parked after a failed call
         let tune = self.host.tune(hz);
         self.ask(&tune)
             .map_err(|why| format!("could not tune the radio to {} MHz: {why}", mhz(hz)))?;
+        if was == hz {
+            return Ok(None);
+        }
         tell(say, &format!("tuned the radio to {} MHz", mhz(hz)));
         Ok(Some(was))
     }
@@ -1049,6 +1051,12 @@ impl Modem {
         let Event::Dial { dial_hz: was, .. } = self.ask(&read)? else {
             return Err("the modem did not say where its dial is".into());
         };
+        // always ask `tune`, even when the dial is already here: the Aether adapter re-takes
+        // radio.hold (ADR-0146) so a scanning host stays parked after a failed call. The line
+        // still says *the radio is on …* when nothing moved.
+        let tune = self.host.tune(hz);
+        self.ask(&tune)
+            .map_err(|why| format!("could not tune the radio to {} MHz: {why}", mhz(hz)))?;
         if was == hz {
             return Ok(Picked {
                 tuned: Tuned::There,
@@ -1056,9 +1064,6 @@ impl Modem {
                 tone: keys_tone,
             });
         }
-        let tune = self.host.tune(hz);
-        self.ask(&tune)
-            .map_err(|why| format!("could not tune the radio to {} MHz: {why}", mhz(hz)))?;
         Ok(Picked {
             tuned: Tuned::Moved(was),
             said: format!("tuned the radio to {} MHz", mhz(hz)),
