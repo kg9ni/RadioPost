@@ -75,8 +75,10 @@ impl Rig {
     }
 
     /// `hello` said and answered, Mercury's busy detector as `detector` says.
+    /// Listen-before-call is off so the existing call table settles at once.
     fn greeted(detector: &str) -> Rig {
         let mut rig = Rig::new();
+        rig.bridge.set_listen_before_call_s(0);
         let outs = rig.host(&json!({"op": "hello", "id": 1, "version": [1, 1], "app": "test"}));
         assert_eq!(asked(&outs), ["BUSYDETECT"]);
         let outs = rig.modem(&format!("BUSYDETECT {detector}"));
@@ -1176,6 +1178,70 @@ fn vara_reports_no_stations_heard_yet() {
     );
     let refused = told(&bridge.from_host(&json!({"op": "stations", "id": 2}).to_string()));
     assert_eq!(refused[0]["code"], "unsupported");
+}
+
+/// After the listen-before-call wait, if Mercury still says BUSY ON, refuse — do not CONNECT.
+#[test]
+fn a_call_is_refused_when_the_channel_stays_busy() {
+    let mut rig = Rig::greeted("ON");
+    rig.bridge.set_listen_before_call_s(5);
+    let outs = rig.host(&json!({"op": "callsigns", "id": 2, "callsigns": ["KK4ODA"]}));
+    assert_eq!(asked(&outs), ["MYCALL KK4ODA"]);
+    assert_eq!(told(&rig.modem("OK")), [json!({"op": "ok", "id": 2})]);
+    assert_eq!(rig.modem("REGISTERED KK4ODA"), Vec::<Out>::new());
+
+    rig.modem("BUSY ON");
+    let outs = rig.host(&json!({"op": "connect", "id": 10, "remote": "N1CALL-10"}));
+    assert_eq!(told(&outs), [json!({"op": "ok", "id": 10})]);
+    assert!(
+        asked(&outs).is_empty(),
+        "still listening: no CONNECT yet: {:?}",
+        asked(&outs)
+    );
+
+    // end of first listen window: still busy → wait longer, no CONNECT
+    let outs = rig.later(5_000);
+    assert!(
+        !asked(&outs).iter().any(|c| c.starts_with("CONNECT")),
+        "must not CONNECT while busy: {:?}",
+        asked(&outs)
+    );
+
+    // past the clear deadline: refuse
+    let outs = rig.later(25_000);
+    assert_eq!(
+        told(&outs),
+        [json!({"op": "failed", "id": 10, "code": "busy"})]
+    );
+    assert!(
+        !asked(&outs).iter().any(|c| c.starts_with("CONNECT")),
+        "CONNECT never sent"
+    );
+}
+
+/// After the listen wait, a clear channel lets CONNECT go out.
+#[test]
+fn a_call_connects_once_the_channel_clears() {
+    let mut rig = Rig::greeted("ON");
+    rig.bridge.set_listen_before_call_s(5);
+    let outs = rig.host(&json!({"op": "callsigns", "id": 2, "callsigns": ["KK4ODA"]}));
+    assert_eq!(asked(&outs), ["MYCALL KK4ODA"]);
+    assert_eq!(told(&rig.modem("OK")), [json!({"op": "ok", "id": 2})]);
+    assert_eq!(rig.modem("REGISTERED KK4ODA"), Vec::<Out>::new());
+
+    rig.modem("BUSY ON");
+    let outs = rig.host(&json!({"op": "connect", "id": 10, "remote": "N1CALL-10"}));
+    assert_eq!(told(&outs), [json!({"op": "ok", "id": 10})]);
+    assert!(asked(&outs).is_empty());
+
+    let outs = rig.later(5_000);
+    assert!(
+        !asked(&outs).iter().any(|c| c.starts_with("CONNECT")),
+        "still busy after first wait"
+    );
+
+    let outs = rig.modem("BUSY OFF");
+    assert_eq!(asked(&outs), ["CONNECT KK4ODA N1CALL-10"]);
 }
 
 #[test]

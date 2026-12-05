@@ -31,7 +31,11 @@ fn main() -> ExitCode {
     let note: Note = std::sync::Arc::new(|line: &str| eprintln!("radiopost-mercury: {line}"));
     match listen_noting(&listen, &mercury, note) {
         Ok(at) => {
-            eprintln!("radiopost-mercury: RPMI on {at}, Mercury's control port at {mercury}");
+            let listen_s = radiopost_mercury::bridge::listen_before_call_s();
+            eprintln!(
+                "radiopost-mercury: RPMI on {at}, Mercury's control port at {mercury}, \
+                 listen-before-call {listen_s}s"
+            );
             loop {
                 std::thread::park();
             }

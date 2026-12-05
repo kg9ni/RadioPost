@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Current |
-| **Version** | 1.86.0 |
+| **Version** | 1.87.0 |
 | **Updated** | 2026-12-05 |
 | **Describes** | RadioPost 0.1.0-beta.50 |
 | **Licence** | CC BY 4.0 |
@@ -946,6 +946,9 @@ RadioPost calls through the modem its **Modem** box names. A gateway that also a
 
 With Mercury:
 
+- Before a call, RadioPost waits a few seconds and refuses if Mercury still says the channel is
+  busy (`BUSY ON`), so it does not key over another station. `RADIOPOST_LISTEN_BEFORE_CALL_S`
+  sets the wait (default 5; `0` skips it).
 - The line under **Channel** says *Set the radio to … MHz USB by hand: your modem cannot change the
   frequency*.
   Mercury reaches no dial. There is no **Tuner tone** either, and no alerts.
@@ -984,7 +987,9 @@ below **v0.6.1**, which GitHub marks *Latest*.
 
 With Data2G, as with Mercury, you set the dial by hand, **Channel** offers the gateway's Data2G
 channels only, such as *7.101 MHz, Data2G, 2300 Hz*, and nothing checks the band rules but you.
-Data2G identifies your station by itself, with a short ID burst at the end of each session.
+Before a call it also waits and refuses if Data2G still says the channel is busy (same
+`RADIOPOST_LISTEN_BEFORE_CALL_S` as Mercury). Data2G identifies your station by itself, with a
+short ID burst at the end of each session.
 
 ## 9. Reading your mail
 
@@ -3815,3 +3820,4 @@ manual in the same commit. The rule is in `CONTRIBUTING.md`.
 | 1.84.0 | 2026-12-05 | Section 18: *Aether, Mercury and Data2G on one radio*, the whole set-up in order, with each program's ports, the gateway's Setup for three modems, the log's lines and one `gateway-helpers.bat` that starts all five helpers (new Figure 48; later figures renumbered); *More than one modem*'s table points to it. Sections 8.5 and 18: Data2G 1.0 is a pre-release, v1.0.0-beta1, listed below v0.6.1, which GitHub marks *Latest*; an adapter that prints only its usage, ending `[--fm]`, is from before 0.1.0-beta.49. Section 4: `radiopost update` brings the tools folder up to date. |
 | 1.85.0 | 2026-12-05 | Section 18: *Scanning with more than one modem*, a gateway that scans with Mercury and Data2G on Aether's radio: the scan holds on the dial where one of their calls arrives and starts again 15 s after it ends, with the log's lines; Aether 0.2.0-beta.191 and later keep the radio still while it transmits for another program; how to list the channels, and how long each modem's callers keep trying (Data2G's adapter asks for more tries; Mercury cannot be asked). **Scan these channels** takes the dials of Aether's channels, and other modems may list the same dials; *Aether and Mercury on one radio* and the three-modem set-up clear it only for the first test. |
 | 1.86.0 | 2026-12-05 | §8.2: with Aether as the modem, RadioPost parks a scanning host, listens on the dial before a call, and refuses the call if Aether still says the channel is busy (instead of keying over traffic). |
+| 1.87.0 | 2026-12-05 | §8.4 and §8.5: with Mercury or Data2G, RadioPost listens a few seconds before a call and refuses if the modem still says the channel is busy (same idea as Aether; `RADIOPOST_LISTEN_BEFORE_CALL_S`, default 5). |

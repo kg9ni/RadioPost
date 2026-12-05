@@ -53,8 +53,10 @@ fn main() -> ExitCode {
     let note: Note = std::sync::Arc::new(|line: &str| eprintln!("radiopost-vara: {line}"));
     match listen_speaking(&listen, &vara, dialect, note) {
         Ok(at) => {
+            let listen_s = radiopost_mercury::bridge::listen_before_call_s();
             eprintln!(
-                "radiopost-vara: RPMI on {at}, {}'s command port at {vara}",
+                "radiopost-vara: RPMI on {at}, {}'s command port at {vara}, \
+                 listen-before-call {listen_s}s",
                 dialect.name()
             );
             loop {

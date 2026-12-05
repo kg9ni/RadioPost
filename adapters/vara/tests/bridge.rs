@@ -64,6 +64,8 @@ impl Rig {
             bridge: Bridge::speaking(dialect),
             now: 0,
         };
+        // existing call table expects CONNECT at once
+        rig.bridge.set_listen_before_call_s(0);
         let outs = rig.host(&json!({"op": "hello", "id": "h", "version": [1, 1], "app": "test"}));
         assert_eq!(
             asked(&outs),

@@ -24,6 +24,10 @@
 //!   a CRC. After each session, and after any answer Mercury sent that came to no session, the
 //!   bridge sends `CQFRAME` with the callsign the station used, which every Mercury decodes. The
 //!   called station goes first; the caller waits to hear it, so the two do not key at once.
+//! * Before an outbound `CONNECT`, when the modem's busy detector is on, the bridge waits
+//!   [`listen_before_call_s`] seconds, then refuses `busy` if `BUSY ON` is still set (same idea
+//!   as the Aether adapter's listen-before-call). `RADIOPOST_LISTEN_BEFORE_CALL_S` sets the wait
+//!   (default 5; `0` skips it). Applies to Mercury, VARA and Data2G.
 
 use std::collections::VecDeque;
 
@@ -91,6 +95,20 @@ const DATA2G_ID_MS: u64 = 15_000;
 
 /// How many stations heard are kept for `stations` (RP-4 §4.4).
 const HEARD_KEPT: usize = 200;
+
+/// Extra seconds after the first listen window to wait for `BUSY OFF` before refusing the call.
+const LISTEN_CLEAR_EXTRA_S: u64 = 25;
+
+/// Seconds to listen for a clear channel before placing an outbound call.
+///
+/// `RADIOPOST_LISTEN_BEFORE_CALL_S` overrides the default (5). `0` means call at once.
+#[must_use]
+pub fn listen_before_call_s() -> u64 {
+    std::env::var("RADIOPOST_LISTEN_BEFORE_CALL_S")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(5)
+}
 
 /// How long a `CQFRAME` is given to be sent: Mercury says nothing of one it could not build.
 const IDENT_MS: u64 = 60_000;
@@ -492,6 +510,12 @@ pub struct Bridge {
     version: Option<String>,
     /// When Data2G is next asked `SN`.
     sn_due: u64,
+    /// Seconds to listen before `CONNECT` when the busy detector is on ([`listen_before_call_s`]).
+    listen_s: u64,
+    /// When the first listen window ends (`now` ms); then check `channel_busy`.
+    listen_until: Option<u64>,
+    /// Last moment to keep waiting for `BUSY OFF` after the first listen window.
+    listen_deadline: Option<u64>,
 }
 
 impl Default for Bridge {
@@ -580,7 +604,35 @@ impl Bridge {
             answer_keyed: false,
             version: None,
             sn_due: 0,
+            listen_s: listen_before_call_s(),
+            listen_until: None,
+            listen_deadline: None,
         }
+    }
+
+    /// Tests and tools: set the listen-before-call wait (seconds). `0` skips the busy check.
+    pub fn set_listen_before_call_s(&mut self, seconds: u64) {
+        self.listen_s = seconds;
+    }
+
+    /// Drop a deferred clear-channel wait (call ended, aborted, or connect going out).
+    fn clear_listen_wait(&mut self) {
+        self.listen_until = None;
+        self.listen_deadline = None;
+    }
+
+    /// Start the listen-before-call wait when the busy detector is on; otherwise call at once.
+    fn schedule_clear_listen(&mut self) {
+        self.clear_listen_wait();
+        if self.listen_s == 0 || self.detector != Some(true) {
+            return;
+        }
+        self.listen_until = Some(self.now.saturating_add(self.listen_s.saturating_mul(1000)));
+        self.listen_deadline = Some(self.now.saturating_add(
+            self.listen_s
+                .saturating_add(LISTEN_CLEAR_EXTRA_S)
+                .saturating_mul(1000),
+        ));
     }
 
     /// A host connected while Mercury cannot be reached: every request is answered `no-modem`.
@@ -994,25 +1046,45 @@ impl Bridge {
             told: true,
             aborted: false,
         });
+        // listen on the dial before CONNECT when the busy detector is on
+        self.schedule_clear_listen();
         self.advance_call(out);
     }
 
     /// Sends the call's next command, once the last is answered; `CONNECT` once no late
     /// `DISCONNECTED` can follow it.
     fn advance_call(&mut self, out: &mut Vec<Out>) {
-        let Some(call) = self.call.as_mut() else {
+        let Some(call) = &self.call else {
             return;
         };
         if call.in_flight || call.placed {
             return;
         }
+        let next_connect = matches!(call.steps.front(), Some(Step::Connect));
         let closing = self.dialect == Dialect::Data2G && self.tail.is_some();
         let identifying = !self.owed.is_empty() || self.ident.is_some() || closing;
-        if matches!(call.steps.front(), Some(Step::Connect))
-            && (self.now < self.quiet_until || identifying)
-        {
-            return;
+        if next_connect {
+            if let Some(until) = self.listen_until {
+                if self.now < until {
+                    return; // first listen window
+                }
+                if self.channel_busy {
+                    if self.listen_deadline.is_some_and(|d| self.now < d) {
+                        return; // still busy, keep listening
+                    }
+                    self.clear_listen_wait();
+                    self.end_call("busy", "the channel is busy", out);
+                    return;
+                }
+                self.clear_listen_wait();
+            }
+            if self.now < self.quiet_until || identifying {
+                return;
+            }
         }
+        let Some(call) = self.call.as_mut() else {
+            return;
+        };
         let serial = call.serial;
         match call.steps.pop_front() {
             Some(Step::Mycall(order)) => {
@@ -1055,6 +1127,7 @@ impl Bridge {
         let Some(call) = self.call.take() else {
             return;
         };
+        self.clear_listen_wait();
         let members = [("code", code.into()), ("text", text.into())];
         let op = if call.told { "failed" } else { "error" };
         let mut m = answer_with(op, Some(&call.id), &members);
@@ -1579,6 +1652,8 @@ impl Bridge {
                 self.channel_busy = rest == "ON";
                 self.update_busy(&mut out);
                 self.send_beacon(&mut out);
+                // a deferred CONNECT may go out once the channel clears
+                self.advance_call(&mut out);
             }
             _ => {} // REGISTERED, IAMALIVE, MONITOR, Data2G's MODE and REF, and what comes later
         }

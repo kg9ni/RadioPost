@@ -56,6 +56,8 @@ impl Rig {
             bridge: Bridge::speaking(Dialect::Data2G),
             now: 0,
         };
+        // existing call table expects CONNECT at once
+        rig.bridge.set_listen_before_call_s(0);
         let outs = rig.host(&json!({"op": "hello", "id": "h", "version": [1, 1], "app": "test"}));
         assert_eq!(asked(&outs), ["DATA2G ON"], "Data2G's own command");
         assert_eq!(
