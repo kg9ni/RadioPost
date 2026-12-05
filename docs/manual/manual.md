@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Current |
-| **Version** | 1.85.0 |
+| **Version** | 1.86.0 |
 | **Updated** | 2026-12-05 |
 | **Describes** | RadioPost 0.1.0-beta.50 |
 | **Licence** | CC BY 4.0 |
