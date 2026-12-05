@@ -26,8 +26,10 @@
 //!
 //! Before an outbound `connect` goes to Aether, the bridge waits
 //! [`listen_before_call_s`] seconds on the dial (lease held) so the operator hears whether the
-//! channel is clear after leaving a scan. `RADIOPOST_LISTEN_BEFORE_CALL_S` sets the seconds
-//! (default 5; `0` skips the wait).
+//! channel is clear after leaving a scan. At the end of that wait it asks Aether's `status`: if
+//! `channel_busy` is still true it keeps listening (up to 25 s more), then refuses `busy`
+//! instead of keying over traffic. `RADIOPOST_LISTEN_BEFORE_CALL_S` sets the first wait
+//! (default 5; `0` skips the wait and the busy check).
 //!
 //! After a call ends, the lease stays held for [`hold_after_call_s`] seconds so the operator can
 //! tune or call again before a scanning host resumes. `RADIOPOST_HOLD_AFTER_CALL_S` sets that
@@ -170,6 +172,8 @@ enum Waiting {
     RadioHold {
         next: AfterHold,
     },
+    /// After the listen wait: refresh `channel_busy`, then connect, wait longer, or refuse.
+    ListenClear,
     Nothing,
 }
 
@@ -284,6 +288,8 @@ pub struct Bridge {
     listen_s: u64,
     /// When set, wait until this instant before placing [`Self::listen_call`].
     listen_until: Option<Instant>,
+    /// Last moment to keep waiting for a clear channel after the first listen window.
+    listen_deadline: Option<Instant>,
     /// The outbound `connect` to ask once [`Self::listen_until`] has passed.
     listen_call: Option<ListenCall>,
     /// Seconds to keep the lease after a call ends ([`hold_after_call_s`]).
@@ -291,6 +297,11 @@ pub struct Bridge {
     /// When set, release the lease once this instant has passed (scan may resume).
     release_until: Option<Instant>,
 }
+
+/// Extra seconds after the first listen window to wait for Aether's busy lamp to go out.
+const LISTEN_CLEAR_EXTRA_S: u64 = 25;
+/// How long to pause again when the channel is still busy during that extra wait.
+const LISTEN_CLEAR_STEP: Duration = Duration::from_millis(500);
 
 /// RP-4 §9.1: what an entry of Aether's stations heard (`heard.list`, a `heard` event's data)
 /// says in RPMI's `heard` (§4.4), `op` aside. `own_link` says whether the station is the far end
@@ -512,6 +523,11 @@ impl Bridge {
         self.tick()
     }
 
+    /// Tests: set the clear-channel deadline (e.g. to the past so a busy channel is refused).
+    pub fn listen_deadline_for_test(&mut self, at: Instant) {
+        self.listen_deadline = Some(at);
+    }
+
     /// End a deferred hold-after-call wait at once and release (tests), or no-op when none waits.
     pub fn flush_release(&mut self) -> Vec<Out> {
         if self.release_until.is_none() {
@@ -524,6 +540,7 @@ impl Bridge {
     /// Drop a deferred listen without calling; used when the host aborts or leaves.
     fn clear_listen(&mut self) {
         self.listen_until = None;
+        self.listen_deadline = None;
         self.listen_call = None;
     }
 
@@ -533,11 +550,40 @@ impl Bridge {
     }
 
     /// Place the deferred `connect`, or nothing when the wait was already cleared.
+    /// First asks Aether `status` so `channel_busy` is current ([`Waiting::ListenClear`]).
     fn place_listened_call(&mut self, out: &mut Vec<Out>) {
         self.listen_until = None;
+        if self.listen_call.is_none() {
+            return;
+        }
+        out.push(self.ask("status", json!({}), Waiting::ListenClear));
+    }
+
+    /// After the listen window: connect if clear, wait a little longer if busy, or refuse.
+    fn on_listen_clear(&mut self, result: &Value, out: &mut Vec<Out>) {
+        self.channel_busy = result["channel_busy"].as_bool().unwrap_or(false);
         let Some(ListenCall { rid, params }) = self.listen_call.take() else {
             return;
         };
+        if self.channel_busy {
+            let now = Instant::now();
+            let within = self.listen_deadline.is_some_and(|d| now < d);
+            if within {
+                // still busy: listen a bit more, lease stays held
+                self.listen_call = Some(ListenCall { rid, params });
+                self.listen_until = Some(now + LISTEN_CLEAR_STEP);
+                return;
+            }
+            out.push(Out::Host(error(
+                rid.as_ref(),
+                "busy",
+                "the channel is busy",
+            )));
+            self.listen_deadline = None;
+            self.after_call_release(out);
+            return;
+        }
+        self.listen_deadline = None;
         out.push(self.ask("connect", params, Waiting::Connect { rid }));
     }
 
@@ -548,7 +594,10 @@ impl Bridge {
             out.push(self.ask("connect", params, Waiting::Connect { rid }));
             return;
         }
-        self.listen_until = Some(Instant::now() + Duration::from_secs(self.listen_s));
+        let now = Instant::now();
+        self.listen_until = Some(now + Duration::from_secs(self.listen_s));
+        self.listen_deadline =
+            Some(now + Duration::from_secs(self.listen_s.saturating_add(LISTEN_CLEAR_EXTRA_S)));
         self.listen_call = Some(ListenCall { rid, params });
     }
 
@@ -1501,6 +1550,19 @@ impl Bridge {
             Waiting::RadioHold { next } => {
                 self.on_radio_hold(next, (ok, &code, &message), &mut out);
             }
+            Waiting::ListenClear => {
+                if ok {
+                    self.on_listen_clear(result, &mut out);
+                } else if let Some(ListenCall { rid, .. }) = self.listen_call.take() {
+                    self.listen_deadline = None;
+                    out.push(Out::Host(error(
+                        rid.as_ref(),
+                        "refused",
+                        &message,
+                    )));
+                    self.after_call_release(&mut out);
+                }
+            }
             Waiting::Connect { rid } => {
                 if ok {
                     Self::ok(rid.as_ref(), &mut out);
@@ -2110,6 +2172,7 @@ impl Bridge {
                     | AfterHold::Connect { rid, .. }
                     | AfterHold::BandwidthStatus { rid, .. } => rid,
                 },
+                Waiting::ListenClear => self.listen_call.take().and_then(|c| c.rid),
                 Waiting::Nothing => None,
             };
             if rid.is_some() {

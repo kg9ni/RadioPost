@@ -53,6 +53,8 @@ struct Aether {
     /// code.
     beacons: bool,
     beacon_refused: Option<&'static str>,
+    /// What `status.channel_busy` reports (listen-before-call clear check).
+    channel_busy: bool,
     asked: Vec<Value>,
 }
 
@@ -80,6 +82,7 @@ impl Aether {
             beacon_every_s: None,
             beacons: false,
             beacon_refused: None,
+            channel_busy: false,
             asked: Vec::new(),
         }
     }
@@ -101,7 +104,7 @@ impl Aether {
         match request["method"].as_str().unwrap_or("") {
             "status" => {
                 let mut status = json!({"version": "0.2.0-beta.146", "state": self.state,
-                                        "owner": null, "channel_busy": false,
+                                        "owner": null, "channel_busy": self.channel_busy,
                                         "frequency_hz": self.dial,
                                         "can_tune": self.dial.is_some(),
                                         "bandwidth": {"bandwidth_hz": self.bandwidth_hz,
@@ -1131,7 +1134,14 @@ fn a_call_listens_on_the_dial_before_connect() {
     let outs = b.flush_listen();
     let said = settle(&mut b, &mut a, outs);
     assert_eq!(lines(&said), [json!({"op": "ok", "id": 3})]);
-    assert_eq!(a.asked[0]["method"], "connect");
+    assert_eq!(
+        a.asked
+            .iter()
+            .map(|r| r["method"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("status"), Some("connect")],
+        "status for clear check, then connect"
+    );
 
     // abort while listening ends the call without asking Aether to connect
     let mut b = Bridge::new();
@@ -1169,6 +1179,53 @@ fn a_call_listens_on_the_dial_before_connect() {
         "no connect, lease cleared"
     );
     assert!(b.flush_listen().is_empty(), "listen was cleared");
+}
+
+/// After the listen wait, if Aether still says the channel is busy, refuse — do not connect.
+#[test]
+fn a_call_is_refused_when_the_channel_stays_busy() {
+    let mut b = Bridge::new();
+    b.set_listen_before_call_s(5);
+    b.set_hold_after_call_s(0);
+    let mut a = Aether::new(true);
+    a.dial = Some(7_101_000);
+    a.channel_busy = true;
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"hello","id":1,"version":[1,1],"app":"RadioPost client 0.1.0"}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"callsigns","id":2,"callsigns":["KK4ODA"]}"#,
+    );
+    let outs = b.from_host(r#"{"op":"connect","id":3,"remote":"N1CALL-10"}"#);
+    settle(&mut b, &mut a, outs);
+    a.asked.clear();
+    let outs = b.flush_listen();
+    let _said = settle(&mut b, &mut a, outs);
+    // first clear-check: still within deadline → wait longer; connect not asked
+    assert!(
+        !a.asked.iter().any(|r| r["method"] == "connect"),
+        "must not connect while busy: {:?}",
+        a.asked
+    );
+    // expire the clear-wait deadline and check again
+    let past = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .expect("clock");
+    b.listen_deadline_for_test(past);
+    let outs = b.flush_listen();
+    let said = settle(&mut b, &mut a, outs);
+    assert_eq!(
+        lines(&said),
+        [json!({"op": "error", "id": 3, "code": "busy"})]
+    );
+    assert!(
+        !a.asked.iter().any(|r| r["method"] == "connect"),
+        "connect never asked"
+    );
 }
 
 /// After a call ends, keep the lease for a while so the operator can tune or call again before
