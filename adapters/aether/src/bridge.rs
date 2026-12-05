@@ -33,7 +33,9 @@
 //!
 //! After a call ends, the lease stays held for [`hold_after_call_s`] seconds so the operator can
 //! tune or call again before a scanning host resumes. `RADIOPOST_HOLD_AFTER_CALL_S` sets that
-//! pause (default 15; `0` releases at once). A new tune or call, or `listen` / `scan`, clears it.
+//! pause (default 15; `0` releases at once). A new tune or call, or `scan`, clears a deferred
+//! release; **Listen for P2P** (`listen` on) keeps or takes the lease so the dial stays put, and
+//! `listen` off releases it.
 //!
 //! A call in a bandwidth the station is not running moves the station there first
 //! (`bandwidth.set`) and back once the call or its link has ended, or the host has left: the
@@ -193,6 +195,8 @@ enum AfterHold {
         hz: i64,
         params: Value,
     },
+    /// Lease only: **Listen for P2P** keeps the dial while answering.
+    Keep,
 }
 
 /// A deferred outbound connect waiting out [`Bridge::listen_s`] on the dial.
@@ -602,8 +606,13 @@ impl Bridge {
     }
 
     /// After a call ends: wait [`Self::hold_after_s`] with the lease held, or release now.
+    /// **Listen for P2P** still needs the dial parked, so the lease stays until listen is off.
     fn after_call_release(&mut self, out: &mut Vec<Out>) {
         if !self.radio_held {
+            return;
+        }
+        if self.listening {
+            self.clear_release_wait();
             return;
         }
         if self.hold_after_s == 0 {
@@ -650,6 +659,7 @@ impl Bridge {
                     Waiting::BandwidthStatus { rid, hz, params },
                 ));
             }
+            AfterHold::Keep => {}
         }
     }
 
@@ -695,6 +705,9 @@ impl Bridge {
             AfterHold::Connect { rid, .. } | AfterHold::BandwidthStatus { rid, .. } => {
                 self.call = None;
                 out.push(Out::Host(error(rid.as_ref(), rpmi, &text)));
+            }
+            AfterHold::Keep => {
+                // listen stays on; the operator sees the channel move if hold was refused
             }
         }
     }
@@ -1539,9 +1552,14 @@ impl Bridge {
                     if self.restore_bandwidth.is_none() {
                         self.listen_bandwidth(&mut out);
                     }
-                    // listening for inbound: free a lease taken for a dial pick with no call yet
-                    if on && self.call.is_none() && self.link.is_none() {
-                        self.release_radio(&mut out);
+                    if self.call.is_none() && self.link.is_none() {
+                        if on {
+                            // Listen for P2P: keep or take the lease so the dial stays put
+                            self.ensure_radio_hold(AfterHold::Keep, &mut out);
+                        } else {
+                            // unclick: scanning hosts may resume
+                            self.release_radio(&mut out);
+                        }
                     }
                 } else {
                     out.push(Out::Host(error(rid.as_ref(), "refused", &message)));
@@ -1697,7 +1715,7 @@ impl Bridge {
                 if ok {
                     Self::ok(rid.as_ref(), &mut out);
                     // keep the lease through a following connect (gateway/client tune-then-call);
-                    // listen or scan, or the call's end, clears it
+                    // listen off, scan, or the call's end (when not listening) clears it
                 } else {
                     out.push(Out::Host(error(rid.as_ref(), "refused", &message)));
                     if self.call.is_none() && self.link.is_none() {
@@ -2171,6 +2189,7 @@ impl Bridge {
                     AfterHold::Tune { rid, .. }
                     | AfterHold::Connect { rid, .. }
                     | AfterHold::BandwidthStatus { rid, .. } => rid,
+                    AfterHold::Keep => None,
                 },
                 Waiting::ListenClear => self.listen_call.take().and_then(|c| c.rid),
                 Waiting::Nothing => None,

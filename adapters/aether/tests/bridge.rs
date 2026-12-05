@@ -995,13 +995,25 @@ fn a_host_that_leaves_ends_its_link_and_its_call() {
     let outs = b.host_left();
     settle(&mut b, &mut a, outs);
     assert_eq!(a.asked[asked]["method"], json!("abort"));
-    // nothing held: nothing asked
-    let (mut b, _) = opened(true, true);
-    assert_eq!(b.host_left().len(), 0, "nothing held, nothing asked");
+    // listening held the lease: release it when the host leaves
+    let (mut b, mut a) = opened(true, true);
+    assert!(a.radio_held);
+    a.asked.clear();
+    let outs = b.host_left();
+    settle(&mut b, &mut a, outs);
+    assert_eq!(
+        a.asked
+            .iter()
+            .map(|r| r["method"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("radio.release")],
+        "lease cleared when the listening host leaves"
+    );
+    assert!(!a.radio_held);
 }
 
 /// Aether ADR-0146: an outbound tune or call takes `radio.hold` so a scanning host hears
-/// `PENDING`; the lease lasts through the call and clears on its end (or on listen/scan).
+/// `PENDING`; the lease lasts through the call and clears on its end (or on scan / listen off).
 #[test]
 fn an_outbound_call_holds_the_radio_lease_until_it_ends() {
     let mut b = bridge();
@@ -1321,6 +1333,51 @@ fn the_lease_is_held_after_a_call_before_scan_resumes() {
     assert!(said.is_empty());
     assert_eq!(a.asked[0]["method"], "radio.release");
     assert!(!a.radio_held);
+}
+
+/// **Listen for P2P** parks the dial (`radio.hold`) while answering, and releases it when off.
+#[test]
+fn listen_for_p2p_holds_the_radio_lease_until_switched_off() {
+    let mut b = bridge();
+    let mut a = Aether::new(true);
+    a.dial = Some(7_101_000);
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"hello","id":1,"version":[1,1],"app":"RadioPost client 0.1.0"}"#,
+    );
+    line(
+        &mut b,
+        &mut a,
+        r#"{"op":"callsigns","id":2,"callsigns":["KK4ODA"]}"#,
+    );
+    a.asked.clear();
+    line(&mut b, &mut a, r#"{"op":"listen","id":3,"on":true}"#);
+    assert!(a.radio_held, "lease taken for Listen for P2P");
+    assert_eq!(
+        a.asked
+            .iter()
+            .map(|r| r["method"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("listen"), Some("radio.hold")],
+    );
+    a.asked.clear();
+    // already held: listen again does not re-ask hold
+    line(&mut b, &mut a, r#"{"op":"listen","id":4,"on":true}"#);
+    assert!(a.radio_held);
+    assert!(
+        a.asked.iter().all(|r| r["method"] != "radio.hold"),
+        "{:?}",
+        a.asked
+    );
+    a.asked.clear();
+    line(&mut b, &mut a, r#"{"op":"listen","id":5,"on":false}"#);
+    assert!(!a.radio_held);
+    assert!(
+        a.asked.iter().any(|r| r["method"] == "radio.release"),
+        "{:?}",
+        a.asked
+    );
 }
 
 /// RP-4 §4.1 on Aether (§9.1): `caps.dial` is `status.can_tune`, `dial` reads
@@ -1898,9 +1955,15 @@ fn a_host_listening_asks_for_the_widest_bandwidth() {
                 "bandwidth.set".to_owned(),
                 json!({"hz": 2300, "listening": true})
             ),
+            (
+                "radio.hold".to_owned(),
+                json!({"reason": "RadioPost client 0.1.0"})
+            ),
         ]
     );
+    assert!(a.radio_held);
     // a call of its own in 500 Hz moves the station; when it ends, listening's request is back
+    // and the lease stays (Listen for P2P still parks the dial)
     let from = a.asked.len();
     line(
         &mut b,
@@ -1917,7 +1980,14 @@ fn a_host_listening_asks_for_the_widest_bandwidth() {
         set,
         [json!({"hz": 500}), json!({"hz": 2300, "listening": true})]
     );
-    // stopping withdraws it
+    assert!(a.radio_held);
+    assert!(
+        asked_since(&a, from)
+            .iter()
+            .all(|(m, _)| m != "radio.release"),
+        "lease stays while listening"
+    );
+    // stopping withdraws bandwidth and the lease
     let from = a.asked.len();
     line(&mut b, &mut a, r#"{"op":"listen","id":5,"on":false}"#);
     assert_eq!(
@@ -1925,8 +1995,10 @@ fn a_host_listening_asks_for_the_widest_bandwidth() {
         [
             ("listen".to_owned(), json!({"enabled": false})),
             ("bandwidth.set".to_owned(), json!({"hz": null})),
+            ("radio.release".to_owned(), json!({})),
         ]
     );
+    assert!(!a.radio_held);
     // an earlier Aether, which holds one request for the whole station, is not asked
     let (_, a) = opened(true, true);
     assert!(!a.asked.iter().any(|r| r["method"] == "bandwidth.set"));

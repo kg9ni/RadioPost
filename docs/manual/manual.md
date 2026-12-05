@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Current |
-| **Version** | 1.87.0 |
+| **Version** | 1.88.0 |
 | **Updated** | 2026-12-05 |
 | **Describes** | RadioPost 0.1.0-beta.50 |
 | **Licence** | CC BY 4.0 |
@@ -1168,24 +1168,26 @@ Agree on a frequency and a bandwidth first.
 **The station that answers:**
 
 1. Choose **P2P (another client's station)** and type the frequency in **Dial, MHz**.
-   **Listen for P2P** tunes the radio there when it starts. If RadioPost Gateway on this station
-   scans its channels, the radio stays with the scan, and callers call on one of those channels.
+   **Listen for P2P** tunes the radio there when it starts. With Aether that parks a scanning host
+   (0.2.0-beta.191 or later, RadioPost's lease), the dial stays on that frequency until you stop
+   listening, even if linbpq or RadioPost Gateway was scanning. Without that lease, a gateway
+   that scans keeps the scan, and callers call on one of those channels.
 2. Click **Listen for P2P**. The switch stays in, its lamp lights green, and it reads
    **Listening for P2P**. The state reads *Listening*. RadioPost answers P2P calls to the callsign
    at the top of the window or to any other of yours. Rest the mouse on the switch to see the
    callsigns it answers as. While it listens, Aether runs 2300 Hz, which answers calls at 500 Hz
    too, whatever Aether's own **Bandwidth** says; it goes back when you stop listening.
    The line under the switch says where and how the station answers, as Aether reports it:
-   *Listening for calls to KK4ODA on 7.103 MHz, at 2300 or 500 Hz.* With a gateway that scans,
-   it names the channels: *on 7.101, 3.590 and 14.107 MHz (scanning)*. Tell this to the station
-   that will call you. In amber, *Only 500 Hz
+   *Listening for calls to KK4ODA on 7.103 MHz, at 2300 or 500 Hz.* With a gateway that scans and
+   no lease, it names the channels: *on 7.101, 3.590 and 14.107 MHz (scanning)*. Tell this to the
+   station that will call you. In amber, *Only 500 Hz
    calls are answered* means a 2300 Hz call is not answered: an external program on Aether, such as
    VarAC, chose 500 Hz for the station.
 3. Leave it on. After each session, however it ended, RadioPost listens again by itself. If
    Aether goes away (it restarts, say), the lamp turns amber and the state reads *Waiting for the
    modem*. RadioPost tries again every 5 seconds and listens as soon as Aether is back.
-4. To stop listening, click **Listening for P2P** again. During a session, the session goes on to
-   its end, and listening stops then.
+4. To stop listening, click **Listening for P2P** again. That releases the radio so a scanning
+   host may resume. During a session, the session goes on to its end, and listening stops then.
 
 ![The Station box with Listening for P2P switched on: the switch sunk in, its lamp lit green, Call greyed, and under it the line saying the station listens on 7.103 MHz at 2300 Hz and answers 500 Hz calls too](screens/client-listening.png)
 
@@ -3609,7 +3611,7 @@ Aether's **Send files…** on its Log tab. It sends Aether's recording with both
 | List | An address at your post office whose mail goes to all its members. Only its senders may write to it; its owners change it. |
 | Known post office | Another post office whose word your post office takes that its users are licensed. |
 | Link budget | What reaches a radio: the power, less the losses on the way, plus the antennas' gains. The margin is what is left over what the modem needs. |
-| Listen for P2P | A switch. While it is in, reading **Listening for P2P**, other clients can call you directly, station to station; after each session RadioPost listens again, until you click it again. Meanwhile you write, change and delete messages as usual. A gateway on your station goes on answering its own callsign. |
+| Listen for P2P | A switch. While it is in, reading **Listening for P2P**, other clients can call you directly, station to station; after each session RadioPost listens again, until you click it again. With Aether's radio lease, the dial stays put while it is on. Meanwhile you write, change and delete messages as usual. A gateway on your station goes on answering its own callsign. |
 | Operator (of a post office) | Someone who runs a post office: approves accounts and gives codes. |
 | Partner | Another gateway this one forwards mail to by radio when cut off. |
 | Post office | The server that keeps your mailbox and exchanges email with the world. |
@@ -3821,3 +3823,4 @@ manual in the same commit. The rule is in `CONTRIBUTING.md`.
 | 1.85.0 | 2026-12-05 | Section 18: *Scanning with more than one modem*, a gateway that scans with Mercury and Data2G on Aether's radio: the scan holds on the dial where one of their calls arrives and starts again 15 s after it ends, with the log's lines; Aether 0.2.0-beta.191 and later keep the radio still while it transmits for another program; how to list the channels, and how long each modem's callers keep trying (Data2G's adapter asks for more tries; Mercury cannot be asked). **Scan these channels** takes the dials of Aether's channels, and other modems may list the same dials; *Aether and Mercury on one radio* and the three-modem set-up clear it only for the first test. |
 | 1.86.0 | 2026-12-05 | §8.2: with Aether as the modem, RadioPost parks a scanning host, listens on the dial before a call, and refuses the call if Aether still says the channel is busy (instead of keying over traffic). |
 | 1.87.0 | 2026-12-05 | §8.4 and §8.5: with Mercury or Data2G, RadioPost listens a few seconds before a call and refuses if the modem still says the channel is busy (same idea as Aether; `RADIOPOST_LISTEN_BEFORE_CALL_S`, default 5). |
+| 1.88.0 | 2026-12-05 | §10: **Listen for P2P** parks the dial (Aether's radio lease) until you switch it off, so a scanning host does not move the radio while you answer. |

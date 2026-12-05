@@ -981,9 +981,9 @@ impl Modem {
     }
 
     /// The channel a station listens on (the panel's P2P dial): the radio is tuned there before
-    /// it listens, as `VarAC` tunes to its calling frequency — unless the station scans a
-    /// gateway's channels, which the scan keeps (a `tune` would end it, RP-4 §4.2), or the modem
-    /// cannot set the dial. Said either way; listening goes on whatever happens.
+    /// it listens, as `VarAC` tunes to its calling frequency. With Aether's radio lease, that also
+    /// parks a scanning host so the dial stays put until **Listen for P2P** is switched off. If
+    /// the modem cannot set the dial, said so; listening goes on either way.
     fn tune_to_listen(&mut self, dial_hz: Option<u64>, say: &mut dyn FnMut(&str)) {
         let Some(hz) = dial_hz else {
             return;
@@ -993,28 +993,27 @@ impl Modem {
             return;
         }
         let at = self.where_now().unwrap_or_default();
-        if !at.scanning.is_empty() {
-            let dials: Vec<String> = at.scanning.iter().map(|&d| mhz(d)).collect();
-            tell(
-                say,
-                &format!(
-                    "the station scans {} MHz for its gateway: the radio stays with the scan, \
-                     not on {} MHz",
-                    dials.join(", "),
-                    mhz(hz)
-                ),
-            );
-            return;
-        }
         if at.dial_hz == Some(hz) {
             return;
         }
         let tune = self.host.tune(hz);
         match self.ask(&tune) {
-            Ok(_) => tell(
-                say,
-                &format!("tuned the radio to {} MHz to listen", mhz(hz)),
-            ),
+            Ok(_) => {
+                if !at.scanning.is_empty() {
+                    tell(
+                        say,
+                        &format!(
+                            "tuned the radio to {} MHz to listen (parked the scan)",
+                            mhz(hz)
+                        ),
+                    );
+                } else {
+                    tell(
+                        say,
+                        &format!("tuned the radio to {} MHz to listen", mhz(hz)),
+                    );
+                }
+            }
             Err(why) => tell(
                 say,
                 &format!(
