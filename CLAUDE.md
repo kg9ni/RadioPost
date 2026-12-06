@@ -131,6 +131,19 @@ HF (`KK4ODA/aether-hf`), but RadioPost is modem-independent.
   --release -p aetherd`, which needs `libasound2-dev`). Writing it settled five details of §9.1
   (RP-4 0.4.1). `clippy.toml` is at the repository's root, so every crate finds it. CI's clippy is
   the newest stable (1.99 added `assert_is_empty`): run `rustup update stable` before linting.
+  **Aether on another computer** (RP-4 1.11.1 §9.1, 2026-12-05; asked for by an operator whose radio
+  and Pi are in a barn): Aether binds off loopback only with `[control] token` and asks another
+  computer for `Authorization: Bearer <token>`. `radiopost_aether::tokens` keeps the token in
+  `aether-tokens.json` (0600) by host and port, never in the address, which the gateway's page
+  shows in large type and the logs carry; each program names the folder at its start beside its
+  log (`tokens::keep_in`: the client's first home, the gateway's folder; the shells too). The
+  adapter reads it at each WebSocket it opens, and says a 401 as `no-modem` naming the token
+  (`Unreached`, `Bridge::without_modem_because`); the client then says `the modem at … cannot be
+  reached: <the adapter's text>`. The client's **Token** under **Modem** (`/api/modem {token}`,
+  answered `token` true, false, or null for no box), the gateway's in Setup (the state's `token`),
+  `radiopost token ADDR` and `radiopost-gateway modem --token ADDR` (the token from standard
+  input), the standalone adapter's `--tokens DIR`. Aether's own panel cannot send a token from a
+  browser, so it is still reached at the radio's computer or through an SSH tunnel.
   `app/client` (`radiopost-client`, the `radiopost` program, a member of the core workspace) is
   the client: home directory store, composing (NFC, LF), and `session::call`/`answer` over any
   RPMI adapter; `rpmi-loopback` serves the simulated channel for running two clients by hand. A
@@ -240,7 +253,9 @@ HF (`KK4ODA/aether-hf`), but RadioPost is modem-independent.
   a stand-in for two Mercury modems that logs misuse; `tests/mercury.rs` runs two real ones
   (`MERCURY=<mercury> … --ignored`, Mercury built with `make HAVE_HAMLIB=0`, which needs
   `libasound2-dev libpulse-dev`): A-01 to A-04 pass on Mercury 1.9.23 in about five and a half
-  minutes. Its pipes carry audio at the air's pace, a 20 ms block at a time, silence when nobody
+  minutes. They pass on 1.9.27 too (2026-12-05, 407 s), which connects on the air only to 1.9.27
+  (RP-4 1.11.2 §9.6: 1.9.20–1.9.24, 1.9.25–1.9.26 and 1.9.27 are three groups; Mercury's `VERSION`
+  names VARA, so the adapter cannot tell them apart). Its pipes carry audio at the air's pace, a 20 ms block at a time, silence when nobody
   sends, and drop what the receiver does not take, as Mercury's own channel bridge does: passed
   on at once, a CALL is answered while the caller is still keyed, and no call connects. Writing
   the adapter found that Mercury does not identify the station: the called station's callsign
@@ -291,6 +306,16 @@ HF (`KK4ODA/aether-hf`), but RadioPost is modem-independent.
   the web's roots), plain TCP with `--plain` on an amateur mesh, which is on the air (RP-4 0.5.0:
   §9.5 and the design had put TLS on AREDN). One host, one link; for an Internet rehearsal before
   the air (`docs/user/on-air-tests.md` §3).
+  `adapters/builtin` (`radiopost-builtin`, D56, 2026-12-06; the author: "the tools should be updated
+  automatically with each RadioPost update") runs a modem's adapter inside the program: an address
+  `<RP-0 §9.4 name>://host:port` (`mercury`, `data2g`, `vara-hf`, `vara-fm`, `ardop`, `ax25` with
+  `/N` the TNC's radio port) or `ws://` (Aether) starts it once on a loopback port
+  (`adapter_for`, keyed by `Builtin`), and the gateway's and client's `adapter_for` go through it;
+  Setup's **Modem** and **More modems**, `/api/modem`, `init` and `modem --add` refuse a name it does
+  not run (`Builtin::of`). A bare `host:port` is still an adapter program's. Two programs on one
+  computer that share a Mercury or a Data2G need one adapter program: an adapter in each takes the
+  modem from the other. `gateway/tests/builtin.rs` carries mail between a gateway and a client over
+  two stand-in Mercurys (`#[path]` to `adapters/mercury/tests/common`), both by `mercury://`.
   `core/postoffice` (`radiopost-postoffice`, program `radiopost-po`) is Phase 2's post office: a
   port of `rpref/po.py` that answers every exchange of `api-exchanges`, `api-account` and `direct`
   exactly (its randomness comes through `Draw`, so the vectors' `stream` replays tokens and session
@@ -376,8 +401,11 @@ HF (`KK4ODA/aether-hf`), but RadioPost is modem-independent.
   both. Verdicts are never read from the message's own
   `Authentication-Results`. `radiopost-po check` (`postoffice/src/check.rs`) looks at a post
   office from outside: DNS (`radiopost_api::query`, any record type by DNS over HTTPS), reverse
-  DNS, `info` over HTTPS, the door with its token, and the submission port signed in to and
-  asked for `MAIL FROM` but never sent to; its judgements are functions of what was found. The
+  DNS, `info` over HTTPS, the door with its token, the mail settings at `autoconfig.<domain>`
+  (`check::autoconfig`: IMAP 993 and SMTP 465 at the mail host, a note otherwise; the installer's
+  Caddyfile passes Stalwart's file on there since 2026-12-05, when a user's Thunderbird sent
+  through 993), and the submission port signed in to and asked for `MAIL FROM` but never sent
+  to; its judgements are functions of what was found. The
   door logs each decision with addresses and a reason (`mail::rcpt_why`, `data_why`), never
   the message.
   The backup mail server (W38, `backup_mx.rs`): `radiopost-po backup-door` on a second machine

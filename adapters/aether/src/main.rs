@@ -2,8 +2,11 @@
 //! `radiopost-aether`: the RPMI adapter for Aether HF.
 //!
 //! ```text
-//! radiopost-aether [--listen 127.0.0.1:8600] [--aether ws://127.0.0.1:8515/v1]
+//! radiopost-aether [--listen 127.0.0.1:8600] [--aether ws://127.0.0.1:8515/v1] [--tokens DIR]
 //! ```
+//!
+//! `--tokens` names the folder whose `aether-tokens.json` holds the token an Aether on another
+//! computer asks for ([`radiopost_aether::tokens`]), as the client and the gateway keep it.
 //!
 //! `RADIOPOST_LISTEN_BEFORE_CALL_S` (default 5; `0` skips) is how many seconds the adapter
 //! waits on the dial after parking a scan before an outbound call goes out.
@@ -13,7 +16,7 @@
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: radiopost-aether [--listen 127.0.0.1:8600] [--aether ws://127.0.0.1:8515/v1]\n\
+    "usage: radiopost-aether [--listen 127.0.0.1:8600] [--aether ws://127.0.0.1:8515/v1] [--tokens DIR]\n\
      RADIOPOST_LISTEN_BEFORE_CALL_S: seconds to listen before a call (default 5; 0 = none)\n\
      RADIOPOST_HOLD_AFTER_CALL_S: seconds to hold the dial after a call (default 15; 0 = none)";
 
@@ -26,6 +29,7 @@ fn main() -> ExitCode {
         match (arg.as_str(), value) {
             ("--listen", Some(v)) => listen = v,
             ("--aether", Some(v)) => aether = v,
+            ("--tokens", Some(v)) => radiopost_aether::tokens::keep_in(std::path::Path::new(&v)),
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);

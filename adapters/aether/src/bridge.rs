@@ -19,7 +19,7 @@
 //! the connection (Aether's ADR-0129): the bridge tells the host when Aether ends it for another
 //! reason, and passes `connect`'s `call_s` on.
 //!
-//! An outbound tune or call takes Aether's radio lease first (`radio.hold`, its ADR-0146) so a
+//! An outbound tune or call takes Aether's radio lease first (`radio.hold`, its ADR-0147) so a
 //! scanning host on the VARA port (linbpq) hears `PENDING` and parks its dial; the lease clears
 //! after a dial-only tune, when a call fails or a session ends, or when this host leaves. An
 //! older Aether without the lease answers `unknown_method` once; the bridge then skips it.
@@ -170,7 +170,7 @@ enum Waiting {
         rid: Option<Value>,
         aether_ref: String,
     },
-    /// Park a scanning host (`radio.hold`, Aether ADR-0146), then the tune or call.
+    /// Park a scanning host (`radio.hold`, Aether ADR-0147), then the tune or call.
     RadioHold {
         next: AfterHold,
     },
@@ -237,6 +237,8 @@ struct Link {
 pub struct Bridge {
     hello: bool,
     modem_lost: bool,
+    /// Why Aether could not be reached when the host connected, as its `no-modem` says it.
+    unreached: Option<String>,
     shared: bool,
     app: String,
     bandwidth_hz: Option<i64>,
@@ -284,7 +286,7 @@ pub struct Bridge {
     /// Scan requests not yet answered: Aether's `scan` events meanwhile are their own echo.
     scan_asking: u32,
     log: Option<String>,
-    /// This connection holds Aether's radio lease (ADR-0146): a scanning host hears `PENDING`.
+    /// This connection holds Aether's radio lease (ADR-0147): a scanning host hears `PENDING`.
     radio_held: bool,
     /// Aether offers `radio.hold`; false after `unknown_method` / `unsupported` (older builds).
     radio_lease: bool,
@@ -487,6 +489,16 @@ impl Bridge {
         }
     }
 
+    /// [`Bridge::without_modem`], its `no-modem` saying `why`: an Aether on another computer that
+    /// asks for a token is no Aether that is not running, and the host's user is told which.
+    #[must_use]
+    pub fn without_modem_because(why: &str) -> Bridge {
+        Bridge {
+            unreached: Some(why.to_owned()),
+            ..Bridge::without_modem()
+        }
+    }
+
     /// Seconds to listen on the dial before an outbound call (default from
     /// [`listen_before_call_s`]). `0` places the call at once.
     pub fn set_listen_before_call_s(&mut self, seconds: u64) {
@@ -622,7 +634,7 @@ impl Bridge {
         self.release_until = Some(Instant::now() + Duration::from_secs(self.hold_after_s));
     }
 
-    /// Take Aether's radio lease if needed, then continue with `next` (ADR-0146).
+    /// Take Aether's radio lease if needed, then continue with `next` (Aether ADR-0147).
     fn ensure_radio_hold(&mut self, next: AfterHold, out: &mut Vec<Out>) {
         // a retry or another dial while the hold-after-call timer runs: keep the lease
         self.clear_release_wait();
@@ -786,11 +798,11 @@ impl Bridge {
             ];
         }
         if self.modem_lost {
-            return vec![Out::Host(error(
-                rid_ref,
-                "no-modem",
-                "Aether cannot be reached",
-            ))];
+            let text = self
+                .unreached
+                .as_deref()
+                .unwrap_or("Aether cannot be reached");
+            return vec![Out::Host(error(rid_ref, "no-modem", text))];
         }
         match request {
             Request::Hello { app, .. } => {
@@ -969,7 +981,7 @@ impl Bridge {
                     let text = "a link or a call is up on the station";
                     out.push(Out::Host(error(rid_ref, "busy", text)));
                 } else {
-                    // park a scanning host first (ADR-0146), then read idle and set the dial
+                    // park a scanning host first (ADR-0147), then read idle and set the dial
                     self.ensure_radio_hold(AfterHold::Tune { rid, hz }, out);
                 }
             }

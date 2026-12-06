@@ -29,7 +29,7 @@ struct Aether {
     scans: bool,
     /// `scan.start` refused with this code.
     scan_refused: Option<&'static str>,
-    /// Offers `radio.hold` (Aether ADR-0146); when false, answers `unknown_method`.
+    /// Offers `radio.hold` (Aether ADR-0147); when false, answers `unknown_method`.
     radio_lease: bool,
     /// A radio lease is held on this fake connection.
     radio_held: bool,
@@ -1012,7 +1012,7 @@ fn a_host_that_leaves_ends_its_link_and_its_call() {
     assert!(!a.radio_held);
 }
 
-/// Aether ADR-0146: an outbound tune or call takes `radio.hold` so a scanning host hears
+/// Aether ADR-0147: an outbound tune or call takes `radio.hold` so a scanning host hears
 /// `PENDING`; the lease lasts through the call and clears on its end (or on scan / listen off).
 #[test]
 fn an_outbound_call_holds_the_radio_lease_until_it_ends() {
@@ -1412,7 +1412,7 @@ fn the_dial_is_read_and_set_through_aether() {
         .iter()
         .filter_map(|r| r["method"].as_str())
         .collect();
-    // radio.hold parks a scanning host (ADR-0146) before the dial moves
+    // radio.hold parks a scanning host (ADR-0147) before the dial moves
     assert_eq!(methods, ["radio.hold", "status", "frequency.set"]);
     assert_eq!(a.asked[2]["params"], json!({"hz": 3_590_000}));
     assert!(a.radio_held);

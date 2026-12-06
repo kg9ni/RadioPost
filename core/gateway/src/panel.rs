@@ -445,6 +445,10 @@ impl Panel {
         if more_modems.contains(&modem) {
             return Err("a modem is given twice: the first is not one of the others".into());
         }
+        // a modem named with its adapter's name in front must be one whose adapter runs here
+        for m in std::iter::once(&modem).chain(&more_modems) {
+            radiopost_builtin::Builtin::of(m)?;
+        }
         let country = match text(body, "country").to_uppercase() {
             c if c.is_empty() => "US".to_owned(),
             c if c.len() == 2 && c.chars().all(|ch| ch.is_ascii_uppercase()) => c,
@@ -454,6 +458,12 @@ impl Panel {
         let at_start = body["answer_at_start"].as_bool().unwrap_or(true);
         let report_status = body["report_status"].as_bool().unwrap_or(true);
         let copies = copies_of(&body["copies"])?;
+        // the token an Aether on another computer asks for (RP-4 §9.1), kept apart from the
+        // settings and never sent back; left empty, the one kept stays
+        let token = text(body, "token");
+        if !token.is_empty() {
+            radiopost_aether::tokens::Tokens::in_dir(dir).set(&modem, token)?;
+        }
         match Settings::load(dir) {
             Ok(mut s) => {
                 s.callsign = callsign;
@@ -656,6 +666,12 @@ impl Panel {
             "last_record": operator::last_record(dir),
             "held": held_summary(dir),
             "aether": AETHER,
+            // whether a token is kept for the first modem, an Aether on another computer: null
+            // for an Aether on this computer or another modem, which ask for none
+            "token": settings.as_ref().and_then(|s| {
+                radiopost_aether::tokens::elsewhere(&s.modem)
+                    .then(|| radiopost_aether::tokens::Tokens::in_dir(dir).has(&s.modem))
+            }),
             "update": self.updates.status(),
         })
     }
