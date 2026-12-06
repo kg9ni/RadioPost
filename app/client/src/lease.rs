@@ -124,10 +124,14 @@ impl Companion {
 
     /// Parks a scanning host: tunes to `dial_hz` when given (retakes `radio.hold`), and with
     /// `keep` turns `listen` on so the lease stays until [`Companion::release`].
+    ///
+    /// `callsigns` are claimed on Aether before that keep-`listen` (Aether refuses `listen`
+    /// with “no callsigns yet” otherwise). Outbound parks that only tune may pass `&[]`.
     pub fn park(
         &mut self,
         dial_hz: Option<u64>,
         keep: bool,
+        callsigns: &[String],
         say: &mut dyn FnMut(&str),
     ) -> Result<(), Error> {
         let hz = dial_hz.or_else(|| self.dial_now());
@@ -144,9 +148,7 @@ impl Companion {
                 &format!("Aether lease: parked the radio on {} MHz", mhz(hz)),
             );
         } else if hz.is_none() && !keep {
-            let listen = self.host.listen(true);
-            self.ask(&listen)
-                .map_err(|why| format!("Aether lease companion could not hold the radio: {why}"))?;
+            self.claim_then_listen(callsigns)?;
             self.keep_listen = true;
             tell(say, "Aether lease: parked a scanning host");
         } else if !self.caps.dial {
@@ -155,12 +157,26 @@ impl Companion {
             }
         }
         if keep && !self.keep_listen {
-            let listen = self.host.listen(true);
-            self.ask(&listen).map_err(|why| {
+            self.claim_then_listen(callsigns).map_err(|why| {
                 format!("Aether lease companion could not keep the dial parked: {why}")
             })?;
             self.keep_listen = true;
         }
+        Ok(())
+    }
+
+    /// Claim `callsigns` on Aether (when any), then `listen` on — required to hold the lease.
+    fn claim_then_listen(&mut self, callsigns: &[String]) -> Result<(), Error> {
+        if !callsigns.is_empty() {
+            let refs: Vec<&str> = callsigns.iter().map(String::as_str).collect();
+            let claim = self.host.callsigns(&refs);
+            self.ask(&claim).map_err(|why| {
+                format!("Aether lease companion could not claim callsigns: {why}")
+            })?;
+        }
+        let listen = self.host.listen(true);
+        self.ask(&listen)
+            .map_err(|why| format!("the modem refused listen: {why}"))?;
         Ok(())
     }
 
@@ -411,12 +427,36 @@ mod tests {
         let mut say = |line: &str| said.push(line.to_owned());
         let mut c = Companion::open("mercury://127.0.0.1:8300", &mut say)
             .expect("Aether lease companion should open when Aether is up");
-        c.park(Some(7_101_300), false, &mut say)
+        // tune-only park (outbound style)
+        c.park(Some(7_101_300), false, &[], &mut say)
             .expect("park should take the radio lease");
         c.release(false, &mut say);
         assert!(
             said.iter().any(|l| l.contains("parked") || l.contains("lease")),
             "{said:?}"
+        );
+    }
+
+    /// Live: keep-listen park needs callsigns claimed on Aether first.
+    #[test]
+    #[ignore = "needs Aether: RADIOPOST_LEASE_AETHER=ws://127.0.0.1:8915"]
+    fn companion_keep_listen_with_callsigns_on_live_aether() {
+        let mut said = Vec::new();
+        let mut say = |line: &str| said.push(line.to_owned());
+        let mut c = Companion::open("mercury://127.0.0.1:8300", &mut say)
+            .expect("Aether lease companion should open when Aether is up");
+        let signs = vec!["KG9NI".to_owned()];
+        c.park(Some(7_101_000), true, &signs, &mut say)
+            .expect("keep-listen park should claim callsigns then hold");
+        thread::sleep(Duration::from_secs(8));
+        c.release(false, &mut say);
+        assert!(
+            said.iter().any(|l| l.contains("parked the radio")),
+            "{said:?}"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("no callsigns yet")),
+            "keep-listen must not hit no-callsigns: {said:?}"
         );
     }
 }

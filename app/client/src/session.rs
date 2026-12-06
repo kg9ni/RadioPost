@@ -1810,10 +1810,16 @@ fn call_traced(
     }
     // Mercury/Data2G: park linbpq via Aether before the TNC call; release after hold-after-call
     let mut companion = crate::lease::Companion::open(&opts.adapter, say);
-    if let Some(c) = companion.as_mut()
-        && let Err(why) = c.park(opts.dial_hz, false, say)
-    {
-        tell(say, &why);
+    if let Some(c) = companion.as_mut() {
+        let mine = store.me().map(|m| m.operator).unwrap_or_default();
+        let signs = if mine.is_empty() {
+            Vec::new()
+        } else {
+            vec![mine]
+        };
+        if let Err(why) = c.park(opts.dial_hz, false, &signs, say) {
+            tell(say, &why);
+        }
     }
     let (mut modem, me) = match Modem::open(store, opts, &[]) {
         Ok(m) => m,
@@ -2558,10 +2564,12 @@ impl Listener {
         let extra: Vec<String> = others.iter().map(|(c, _)| c.clone()).collect();
         // optional: park a scanning host via Aether while this TNC listens
         let mut companion = crate::lease::Companion::open(&opts.adapter, say);
-        if let Some(c) = companion.as_mut()
-            && let Err(why) = c.park(opts.dial_hz, true, say)
-        {
-            tell(say, &why);
+        if let Some(c) = companion.as_mut() {
+            let mut signs = vec![mine.clone()];
+            signs.extend(extra.iter().cloned());
+            if let Err(why) = c.park(opts.dial_hz, true, &signs, say) {
+                tell(say, &why);
+            }
         }
         let (mut modem, me) = match Modem::open(store, opts, &extra) {
             Ok(m) => m,
