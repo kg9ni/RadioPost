@@ -6,8 +6,10 @@
 //! a scanning host (linbpq / RadioPost Gateway), tune the dial, and release when the session modem
 //! is done. The ARQ session still goes through the modem in **Modem**.
 //!
-//! * **When.** The session adapter is not `ws://…`, and [`aether_url`] is set (default
-//!   `ws://127.0.0.1:8515`; `RADIOPOST_LEASE_AETHER=off` disables).
+//! * **When.** The session **Modem** is a TNC URL (`mercury://…`, `data2g://…`, …), and
+//!   [`aether_url`] is set (default `ws://127.0.0.1:8515`; on KG9NI use
+//!   `RADIOPOST_LEASE_AETHER=ws://127.0.0.1:8915`; `off` disables). Not used when Modem is
+//!   already Aether (`ws://…` or the lease adapter `127.0.0.1:8615`).
 //! * **Park.** `tune` (or `listen` on when there is no dial) takes the lease; **Listen for P2P**
 //!   keeps `listen` on so the dial stays until switched off.
 //! * **Release.** Listen off, or closing the companion connection (`host_left`), so a scanner may
@@ -49,9 +51,32 @@ pub fn aether_url() -> Option<String> {
 }
 
 /// Whether a session on `adapter` should open Aether for the radio lease.
+///
+/// Only for TNC-style Modems that do not speak `radio.hold` themselves. Aether as Modem
+/// (`ws://…`) and the lease RPMI adapter (`host:port` such as `127.0.0.1:8615`) already hold
+/// the radio in that path — opening a second companion would spam the log and hit the wrong
+/// port on stations where Aether is not on 8515.
 #[must_use]
 pub fn needed(adapter: &str) -> bool {
-    !adapter.trim().starts_with("ws://") && aether_url().is_some()
+    if aether_url().is_none() {
+        return false;
+    }
+    let a = adapter.trim();
+    if a.is_empty() || a.starts_with("ws://") || a.starts_with("wss://") {
+        return false;
+    }
+    let lower = a.to_ascii_lowercase();
+    if lower.starts_with("mercury://")
+        || lower.starts_with("data2g://")
+        || lower.starts_with("vara://")
+        || lower.starts_with("ardop://")
+        || lower.starts_with("packet://")
+    {
+        return true;
+    }
+    // Old separate adapter programs on a bare host:port (not the Aether lease adapter).
+    // Opt in only — bare `127.0.0.1:8615` must not open a companion.
+    std::env::var_os("RADIOPOST_LEASE_BARE").is_some()
 }
 
 /// An open Aether connection used only to hold and release the radio lease.
@@ -363,13 +388,19 @@ mod tests {
     fn aether_session_needs_no_companion() {
         assert!(!needed("ws://127.0.0.1:8515"));
         assert!(!needed("  ws://127.0.0.1:8515 "));
+        // lease RPMI adapter — already Aether's radio.hold path
+        assert!(!needed("127.0.0.1:8615"));
     }
 
     #[test]
     fn tnc_adapter_is_eligible_for_companion() {
         // whether the companion opens depends on Aether being up; eligibility does not
-        assert!(needed("127.0.0.1:8600") || aether_url().is_none());
+        if aether_url().is_some() {
+            assert!(needed("mercury://127.0.0.1:8300"));
+            assert!(needed("data2g://127.0.0.1:9200"));
+        }
         assert!(!needed("ws://127.0.0.1:8515"));
+        assert!(!needed("127.0.0.1:8615"));
     }
 
     /// Live: park and release against a running Aether (`RADIOPOST_LEASE_AETHER`).
@@ -378,7 +409,7 @@ mod tests {
     fn companion_parks_and_releases_on_live_aether() {
         let mut said = Vec::new();
         let mut say = |line: &str| said.push(line.to_owned());
-        let mut c = Companion::open("127.0.0.1:8600", &mut say)
+        let mut c = Companion::open("mercury://127.0.0.1:8300", &mut say)
             .expect("Aether lease companion should open when Aether is up");
         c.park(Some(7_101_300), false, &mut say)
             .expect("park should take the radio lease");
