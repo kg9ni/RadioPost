@@ -1347,11 +1347,26 @@ impl Panel {
                 // the page's Modem box, when it loads and when it changes: the app's connection
                 // between calls follows it (only to Aether), and the modem is asked its name.
                 // With `token`, its Token box: what an Aether on another computer asks for,
-                // kept for that address (an empty one removes it) and never sent back
+                // kept for that address (an empty one removes it) and never sent back.
+                // Changing modem while Listen for P2P is on stops listening so the old one-host
+                // TNC (and any Aether lease) is released before the new path opens.
                 let adapter = modem_or_default(&text("adapter"));
                 // a modem named with its adapter's name in front must be one whose adapter runs
                 // in this program (`mercury://…`)
                 radiopost_builtin::Builtin::of(&adapter)?;
+                let was = self
+                    .modem_named
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .adapter
+                    .clone();
+                if !was.is_empty() && was != adapter && lock(&self.activity).listen {
+                    self.note(&format!(
+                        "Modem changed to {adapter}: stopped Listen for P2P so the previous modem \
+                         is released"
+                    ));
+                    self.stop_listening();
+                }
                 let tokens = radiopost_aether::tokens::Tokens::in_dir(&self.base);
                 if let Some(token) = body["token"].as_str() {
                     tokens.set(&adapter, token)?;

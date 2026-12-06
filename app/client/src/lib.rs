@@ -12,6 +12,8 @@
 //! * [`backups`]: the post office's backups, fetched by its operator's computer by itself.
 //! * [`downloads`]: a received message's attachments saved as files, under safe names.
 //! * [`session`]: calling a gateway or a station, or answering a station, over RPMI.
+//! * [`lease`]: optional Aether radio lease when **Modem** is Mercury/Data2G (or another TNC) on
+//!   the same radio: parks a scanning host; not required to use those modems.
 //! * [`online`]: the post office over the Internet: enrollment, renewal, settings, the accept
 //!   list, station-to-station sessions reported (RP-5 §6), and the gateways it lists (§4.4).
 //! * [`renewal`]: renewing the credential by itself in its last month, over the Internet or by
@@ -45,6 +47,7 @@ pub use radiopost::logfile;
 /// The token an Aether on another computer asks for, kept in the first home
 /// ([`radiopost_aether::tokens`]): a program names the home at its start, as it names its log.
 pub use radiopost_aether::tokens;
+pub mod lease;
 pub mod online;
 pub mod panel;
 pub mod presence;

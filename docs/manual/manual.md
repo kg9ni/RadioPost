@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | **Status** | Current |
-| **Version** | 1.93.0 |
+| **Version** | 1.94.0 |
 | **Updated** | 2026-12-06 |
 | **Describes** | RadioPost 0.1.0-beta.51 |
 | **Licence** | CC BY 4.0 |
@@ -951,15 +951,19 @@ With Mercury:
 - Before a call, RadioPost waits a few seconds and refuses if Mercury still says the channel is
   busy (`BUSY ON`), so it does not key over another station. `RADIOPOST_LISTEN_BEFORE_CALL_S`
   sets the wait (default 5; `0` skips it).
-- The line under **Channel** says *Set the radio to … MHz USB by hand: your modem cannot change the
-  frequency*.
-  Mercury reaches no dial. There is no **Tuner tone** either, and no alerts.
+- You do not need Aether to use Mercury with RadioPost. If Aether is also running on the same
+  radio (0.2.0-beta.191 or later), RadioPost opens it as a **lease companion**: it parks a
+  scanning host (linbpq or RadioPost Gateway) and can set the dial for you. Without Aether, set
+  the dial by hand; the line under **Channel** says so. `RADIOPOST_LEASE_AETHER` names Aether's
+  control URL (default `ws://127.0.0.1:8515`); `off` turns the companion off.
 - **Channel** offers the gateway's Mercury channels only, such as *7.101 MHz, Mercury, 2300 Hz*.
   A gateway with no Mercury channel stays in the box, its other channels listed, and the line
   under **Channel** says it lists none for Mercury: a call from Mercury is not answered there.
 - Mercury checks no band rules. Keep your transmissions within them yourself.
 - After the session the adapter identifies your station with Mercury's CQ frame, which carries
-  your callsign. Mercury sends no Morse identifier.
+  your callsign. Mercury sends no Morse identifier. Change **Modem** while RadioPost is open to
+  switch to Aether or Data2G; if **Listen for P2P** was on, it stops so Mercury is released for
+  another program.
 
 Mercury first carried RadioPost on the air on 27 November 2026: a mobile's two sessions with the
 KK4ODA-1 gateway on 7.101 MHz at 2300 Hz.
@@ -981,11 +985,12 @@ below **v0.6.1**, which GitHub marks *Latest*.
    RadioPost runs Data2G's adapter itself.
 3. Choose the gateway, set the radio's dial yourself, and call, as in [8.2](#82-tune-and-call).
 
-With Data2G, as with Mercury, you set the dial by hand, **Channel** offers the gateway's Data2G
-channels only, such as *7.101 MHz, Data2G, 2300 Hz*, and nothing checks the band rules but you.
-Before a call it also waits and refuses if Data2G still says the channel is busy (same
-`RADIOPOST_LISTEN_BEFORE_CALL_S` as Mercury). Data2G identifies your station by itself, with a
-short ID burst at the end of each session.
+With Data2G, as with Mercury: you need no Aether to call, and if Aether is on the same radio it
+acts as the lease companion (parks a scanner, can set the dial). Without it, set the dial by hand.
+**Channel** offers the gateway's Data2G channels only, such as *7.101 MHz, Data2G, 2300 Hz*, and
+nothing checks the band rules but you. Before a call it also waits and refuses if Data2G still
+says the channel is busy (same `RADIOPOST_LISTEN_BEFORE_CALL_S` as Mercury). Data2G identifies
+your station by itself, with a short ID burst at the end of each session.
 
 ## 9. Reading your mail
 
@@ -1164,10 +1169,11 @@ Agree on a frequency and a bandwidth first.
 **The station that answers:**
 
 1. Choose **P2P (another client's station)** and type the frequency in **Dial, MHz**.
-   **Listen for P2P** tunes the radio there when it starts. With Aether that parks a scanning host
-   (0.2.0-beta.191 or later, RadioPost's lease), the dial stays on that frequency until you stop
-   listening, even if linbpq or RadioPost Gateway was scanning. Without that lease, a gateway
-   that scans keeps the scan, and callers call on one of those channels.
+   **Listen for P2P** tunes the radio there when it starts. With Aether as **Modem**, or with
+   Mercury/Data2G when Aether is also on the radio as the lease companion (0.2.0-beta.191 or
+   later), that parks a scanning host: the dial stays until you stop listening, even if linbpq or
+   RadioPost Gateway was scanning. Without Aether on the radio, a gateway that scans keeps the
+   scan, and callers call on one of those channels.
 2. Click **Listen for P2P**. The switch stays in, its lamp lights green, and it reads
    **Listening for P2P**. The state reads *Listening*. RadioPost answers P2P calls to the callsign
    at the top of the window or to any other of yours. Rest the mouse on the switch to see the
@@ -3673,8 +3679,9 @@ Aether's **Send files…** on its Log tab. It sends Aether's recording with both
 | Level | How something arrives: Silent, Normal, Important or Time-sensitive. |
 | List | An address at your post office whose mail goes to all its members. Only its senders may write to it; its owners change it. |
 | Known post office | Another post office whose word your post office takes that its users are licensed. |
+| Lease companion | Aether on the same radio when **Modem** is Mercury or Data2G: RadioPost parks a scanning host and can set the dial. Optional; Mercury and Data2G work without it. |
 | Link budget | What reaches a radio: the power, less the losses on the way, plus the antennas' gains. The margin is what is left over what the modem needs. |
-| Listen for P2P | A switch. While it is in, reading **Listening for P2P**, other clients can call you directly, station to station; after each session RadioPost listens again, until you click it again. With Aether's radio lease, the dial stays put while it is on. Meanwhile you write, change and delete messages as usual. A gateway on your station goes on answering its own callsign. |
+| Listen for P2P | A switch. While it is in, reading **Listening for P2P**, other clients can call you directly, station to station; after each session RadioPost listens again, until you click it again. With Aether's radio lease (Aether as **Modem**, or as lease companion beside Mercury/Data2G), the dial stays put while it is on. Meanwhile you write, change and delete messages as usual. A gateway on your station goes on answering its own callsign. |
 | Operator (of a post office) | Someone who runs a post office: approves accounts and gives codes. |
 | Partner | Another gateway this one forwards mail to by radio when cut off. |
 | Post office | The server that keeps your mailbox and exchanges email with the world. |
@@ -3893,3 +3900,4 @@ manual in the same commit. The rule is in `CONTRIBUTING.md`.
 | 1.91.0 | 2026-12-06 | §8.2: with Aether as the modem, RadioPost parks a scanning host, listens on the dial before a call, and refuses the call if Aether still says the channel is busy (instead of keying over traffic). |
 | 1.92.0 | 2026-12-06 | §8.4 and §8.5: with Mercury or Data2G, RadioPost listens a few seconds before a call and refuses if the modem still says the channel is busy (same idea as Aether; `RADIOPOST_LISTEN_BEFORE_CALL_S`, default 5). |
 | 1.93.0 | 2026-12-06 | §10: **Listen for P2P** parks the dial (Aether's radio lease) until you switch it off, so a scanning host does not move the radio while you answer. |
+| 1.94.0 | 2026-12-06 | §8.4, §8.5, §10: Mercury or Data2G work without Aether; if Aether is on the same radio it is an optional lease companion (park linbpq, set the dial). Change **Modem** while open to hot-swap; Listen for P2P stops so the old modem is released. `RADIOPOST_LEASE_AETHER` (default `ws://127.0.0.1:8515`, or `off`). |

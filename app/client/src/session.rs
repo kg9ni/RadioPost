@@ -847,6 +847,21 @@ pub fn tune(
     dial_hz: u64,
     say: &mut dyn FnMut(&str),
 ) -> Result<Picked, Error> {
+    // Mercury/Data2G: tune and park via Aether on the same radio
+    if crate::lease::needed(&opts.adapter) {
+        let Some(mut c) = crate::lease::Companion::open(&opts.adapter, say) else {
+            // no Aether: fall through to the session modem (often ByHand)
+            let mut modem = Modem::reach(store, opts)?;
+            let result = modem.tune_to(dial_hz, false);
+            modem.conn.close();
+            let picked = result?;
+            tell(say, &picked.said);
+            return Ok(picked);
+        };
+        let picked = c.tune_picked(dial_hz, say)?;
+        c.release(false, say);
+        return Ok(picked);
+    }
     let mut modem = Modem::reach(store, opts)?;
     let result = modem.tune_to(dial_hz, false);
     modem.conn.close();
@@ -871,6 +886,35 @@ pub fn tune_at_start(
     dial_hz: u64,
     say: &mut dyn FnMut(&str),
 ) -> Result<Picked, Error> {
+    if crate::lease::needed(&opts.adapter) {
+        let Some(mut c) = crate::lease::Companion::open(&opts.adapter, say) else {
+            return Ok(Picked {
+                tuned: Tuned::Away,
+                said: "Aether lease companion not reached yet".into(),
+                tone: false,
+            });
+        };
+        let scanning = c.scanning();
+        if !scanning.is_empty() {
+            let dials: Vec<String> = scanning.iter().map(|&d| mhz(d)).collect();
+            let picked = Picked {
+                tuned: Tuned::WithScan,
+                said: format!(
+                    "the station scans {} MHz for its gateway: the radio stays with the scan, \
+                     not on {} MHz",
+                    dials.join(", "),
+                    mhz(dial_hz)
+                ),
+                tone: c.keys_tone(),
+            };
+            tell(say, &picked.said);
+            c.release(false, say);
+            return Ok(picked);
+        }
+        let picked = c.tune_picked(dial_hz, say)?;
+        c.release(false, say);
+        return Ok(picked);
+    }
     let mut modem = match Modem::reach(store, opts) {
         Ok(modem) => modem,
         Err(why) if store.conformance().is_none() => {
@@ -1764,13 +1808,35 @@ fn call_traced(
     {
         return Err(why);
     }
-    let (mut modem, me) = Modem::open(store, opts, &[])?;
+    // Mercury/Data2G: park linbpq via Aether before the TNC call; release after hold-after-call
+    let mut companion = crate::lease::Companion::open(&opts.adapter, say);
+    if let Some(c) = companion.as_mut()
+        && let Err(why) = c.park(opts.dial_hz, false, say)
+    {
+        tell(say, &why);
+    }
+    let (mut modem, me) = match Modem::open(store, opts, &[]) {
+        Ok(m) => m,
+        Err(why) => {
+            if let Some(c) = companion.take() {
+                c.release(false, say);
+            }
+            return Err(why);
+        }
+    };
     modem.trace = Some(Arc::clone(trace));
     let said = modem.said_name.clone();
     modem.note(|t| t.opened(&said, &me));
-    let back = modem
-        .tune_for_call(opts.dial_hz, say)?
-        .filter(|_| opts.tune_back);
+    let back = match modem.tune_for_call(opts.dial_hz, say) {
+        Ok(back) => back.filter(|_| opts.tune_back),
+        Err(why) => {
+            modem.conn.close();
+            if let Some(c) = companion.take() {
+                c.release(false, say);
+            }
+            return Err(why);
+        }
+    };
     let result = call_on(&mut modem, store, remote, kind, opts, say);
     // tuning back is after the call, not part of it
     modem.trace = None;
@@ -1778,6 +1844,10 @@ fn call_traced(
         modem.tune_back(was, say);
     }
     modem.conn.close();
+    if let Some(c) = companion.take() {
+        // hold-after-call then release, as the Aether adapter does for its own sessions
+        c.release(true, say);
+    }
     result
 }
 
@@ -2468,6 +2538,8 @@ struct Listener {
     me: String,
     /// The client's other callsigns, each with its home.
     others: Vec<(String, std::path::PathBuf)>,
+    /// Optional Aether park while a TNC (Mercury/Data2G) answers on the same radio.
+    companion: Option<crate::lease::Companion>,
 }
 
 impl Listener {
@@ -2484,11 +2556,29 @@ impl Listener {
             .filter(|(c, _)| !c.eq_ignore_ascii_case(&mine))
             .collect();
         let extra: Vec<String> = others.iter().map(|(c, _)| c.clone()).collect();
-        let (mut modem, me) = Modem::open(store, opts, &extra)?;
+        // optional: park a scanning host via Aether while this TNC listens
+        let mut companion = crate::lease::Companion::open(&opts.adapter, say);
+        if let Some(c) = companion.as_mut()
+            && let Err(why) = c.park(opts.dial_hz, true, say)
+        {
+            tell(say, &why);
+        }
+        let (mut modem, me) = match Modem::open(store, opts, &extra) {
+            Ok(m) => m,
+            Err(why) => {
+                if let Some(c) = companion.take() {
+                    c.release(false, say);
+                }
+                return Err(why);
+            }
+        };
         modem.tune_to_listen(opts.dial_hz, say);
         let listen = modem.host.listen(true);
         if let Err(why) = modem.ask(&listen) {
             modem.conn.close();
+            if let Some(c) = companion.take() {
+                c.release(false, say);
+            }
             return Err(why);
         }
         let all = std::iter::once(me.clone())
@@ -2502,7 +2592,16 @@ impl Listener {
             modem,
             me,
             others,
+            companion,
         })
+    }
+
+    /// Drops the session modem and releases any Aether lease.
+    fn close(mut self, say: &mut dyn FnMut(&str)) {
+        self.modem.conn.close();
+        if let Some(c) = self.companion.take() {
+            c.release(false, say);
+        }
     }
 
     /// Carries the session of a call that came (RP-3 §10), in the home whose callsign was called
@@ -2564,14 +2663,14 @@ pub fn answer(
         Ok(Some(called)) => called,
         Ok(None) => {
             tell(say, "stopped listening");
-            listener.modem.conn.close();
+            listener.close(say);
             return Ok(Report {
                 failed: Some("stopped before a call came".into()),
                 ..Report::default()
             });
         }
         Err(why) => {
-            listener.modem.conn.close();
+            listener.close(say);
             return Err(why);
         }
     };
@@ -2579,7 +2678,7 @@ pub fn answer(
         h.clear();
     }
     let result = listener.answer(store, called, opts, say);
-    listener.modem.conn.close();
+    listener.close(say);
     result
 }
 
@@ -2716,7 +2815,7 @@ pub fn keep_listening(
                 // the connection failed while the station waited (Aether restarting, say): it is
                 // opened again after a pause, so an adapter that fails at once is not hammered
                 if let Some(gone) = listener.take() {
-                    gone.modem.conn.close();
+                    gone.close(say);
                 }
                 tell(say, &format!("the modem's connection ended: {why}"));
                 // and if it cannot be opened again, that is said too, with its tries
@@ -2741,7 +2840,7 @@ pub fn keep_listening(
             // what the connection holds after a session that broke is not known: it is opened
             // again, its callsigns claimed afresh
             if let Some(gone) = listener.take() {
-                gone.modem.conn.close();
+                gone.close(say);
             }
         } else if !stopped(opts) {
             tell(say, "listening again");
@@ -2752,7 +2851,7 @@ pub fn keep_listening(
         }
     }
     if let Some(l) = listener {
-        l.modem.conn.close();
+        l.close(say);
     }
     tell(say, "stopped listening");
 }
