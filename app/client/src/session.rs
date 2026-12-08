@@ -445,7 +445,15 @@ pub(crate) fn adapter_for(modem: &str) -> Result<String, Error> {
 
 /// How long a `busy` answer to `hello` is tried again: an adapter that serves one program at a
 /// time (RP-4 §3) may answer it while it is still closing this program's last connection.
-const BUSY_PATIENCE: Duration = Duration::from_secs(2);
+/// How long `hello` keeps trying when the adapter says `busy` (one host at a time). Builtin
+/// Data2G/Mercury adapters often need a few seconds after a probe or a prior call closes
+/// (KG9NI 2026-12-08: 2 s was not enough beside Gateway's RPMI face on the same clerk).
+const BUSY_PATIENCE: Duration = Duration::from_secs(5);
+
+/// How long `hello` / claim waits for an answer while opening for a call. The session quiet
+/// ([`QUIET`], 300 s) is too long: a stuck open left the page on **calling** with **Stop**
+/// unheard (KG9NI 2026-12-08).
+const OPEN_QUIET: Duration = Duration::from_secs(15);
 
 /// A connection to the adapter, with the host's requests numbered.
 struct Modem {
@@ -470,10 +478,23 @@ impl Modem {
     fn open(store: &Store, opts: &Options, extra: &[String]) -> Result<(Modem, String), Error> {
         let me = store.me()?;
         let mut modem = Modem::reach(store, opts)?;
+        if asked(opts.hang_up.as_ref()).is_some() {
+            modem.conn.close();
+            return Err("you stopped the call".into());
+        }
         let mut claimed = vec![me.operator.as_str()];
         claimed.extend(extra.iter().map(String::as_str));
         let callsigns = modem.host.callsigns(&claimed);
-        modem.ask(&callsigns)?;
+        // Claim can hang if the TNC host port goes quiet; hear Stop between polls.
+        let was_quiet = modem.quiet;
+        modem.quiet = OPEN_QUIET;
+        let claimed_ok = modem.ask_while(&callsigns, opts.hang_up.as_ref());
+        modem.quiet = was_quiet;
+        claimed_ok?;
+        modem
+            .conn
+            .set_timeout(Some(opts.quiet))
+            .map_err(|e| e.to_string())?;
         Ok((modem, me.operator))
     }
 
@@ -493,31 +514,49 @@ impl Modem {
         // connection close, so `busy` is tried again for a moment before it is believed
         let patience = std::time::Instant::now() + BUSY_PATIENCE;
         let modem = loop {
+            if asked(opts.hang_up.as_ref()).is_some() {
+                return Err("you stopped the call".into());
+            }
             let conn = Connection::open(adapter.as_str()).map_err(|e| {
                 format!("cannot reach the modem's adapter at {}: {e}", opts.adapter)
             })?;
-            conn.set_timeout(Some(opts.quiet))
+            // Short wait for hello only; session quiet stays on the Modem after open.
+            conn.set_timeout(Some(OPEN_QUIET))
                 .map_err(|e| e.to_string())?;
             let mut modem = Modem {
                 conn,
                 host: Host::new(),
                 name: opts.adapter.clone(),
                 caps: ModemCaps::from_json(&Value::Null),
-                quiet: opts.quiet,
+                // Short silence while opening; full session quiet after hello.
+                quiet: OPEN_QUIET,
                 said_name: String::new(),
                 trace: None,
                 carrier: opts.alerts.clone(),
             };
             let hello = modem.host.hello(&opts.app);
-            match modem.ask(&hello) {
+            match modem.ask_while(&hello, opts.hang_up.as_ref()) {
                 Ok(Event::Hello {
                     caps, modem: said, ..
                 }) => {
                     modem.caps = caps;
                     modem.said_name = said;
+                    modem.quiet = opts.quiet;
+                    modem
+                        .conn
+                        .set_timeout(Some(opts.quiet))
+                        .map_err(|e| e.to_string())?;
                     break modem;
                 }
-                Ok(_) => break modem,
+                Ok(_) => {
+                    modem.quiet = opts.quiet;
+                    modem
+                        .conn
+                        .set_timeout(Some(opts.quiet))
+                        .map_err(|e| e.to_string())?;
+                    break modem;
+                }
+                Err(why) if why == "you stopped the call" => return Err(why),
                 Err(why)
                     if why.starts_with("the modem refused hello: busy")
                         && std::time::Instant::now() < patience =>
@@ -688,42 +727,83 @@ impl Modem {
 
     /// Sends a request and waits for its answer, past events before it.
     fn ask(&mut self, request: &Line) -> Result<Event, Error> {
+        self.ask_while(request, None)
+    }
+
+    /// [`Modem::ask`], and hears the operator's **Stop** between polls when `hang_up` is set.
+    fn ask_while(&mut self, request: &Line, hang_up: Option<&HangUp>) -> Result<Event, Error> {
         self.send(request)?;
         let id = request.get("id").cloned();
+        if hang_up.is_none() {
+            return self.wait_answer(request, id);
+        }
+        // Poll so Stop is heard; do not sit on a long read timeout while opening a call.
+        self.polling(|modem| {
+            let mut spoke = Instant::now();
+            loop {
+                if asked(hang_up).is_some() {
+                    return Err("you stopped the call".into());
+                }
+                match modem.poll_since(&mut spoke)? {
+                    Some(e) => {
+                        if let Some(done) = modem.match_answer(request, id.as_ref(), e)? {
+                            return Ok(done);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        })
+    }
+
+    /// Waits for the answer to `request` with the connection's current read timeout.
+    fn wait_answer(&mut self, request: &Line, id: Option<Value>) -> Result<Event, Error> {
         loop {
             let e = self.next()?;
-            match &e {
-                Event::Error {
-                    id: Some(i),
-                    code,
-                    text,
-                } if Some(i) == id.as_ref() => {
-                    let op = request.get("op").and_then(Value::as_str).unwrap_or("");
-                    self.note(|t| t.refused(op, code));
-                    if code == "no-modem" {
-                        // the adapter says why when it knows: an Aether on another computer
-                        // that wants its token is running, and must not be asked whether it is
-                        return Err(format!(
-                            "the modem at {} cannot be reached: {}",
-                            self.name,
-                            text.as_deref()
-                                .filter(|t| !t.is_empty())
-                                .unwrap_or("is it running?")
-                        ));
-                    }
+            if let Some(done) = self.match_answer(request, id.as_ref(), e)? {
+                return Ok(done);
+            }
+        }
+    }
+
+    /// Classifies one event as the answer to `request`, or `Ok(None)` to keep waiting.
+    fn match_answer(
+        &mut self,
+        request: &Line,
+        id: Option<&Value>,
+        e: Event,
+    ) -> Result<Option<Event>, Error> {
+        match &e {
+            Event::Error {
+                id: Some(i),
+                code,
+                text,
+            } if id == Some(i) => {
+                let op = request.get("op").and_then(Value::as_str).unwrap_or("");
+                self.note(|t| t.refused(op, code));
+                if code == "no-modem" {
+                    // the adapter says why when it knows: an Aether on another computer
+                    // that wants its token is running, and must not be asked whether it is
                     return Err(format!(
-                        "the modem refused {op}: {code}{}",
+                        "the modem at {} cannot be reached: {}",
+                        self.name,
                         text.as_deref()
-                            .map(|t| format!(" ({t})"))
-                            .unwrap_or_default()
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or("is it running?")
                     ));
                 }
-                Event::Ok { id: i } if Some(i) == id.as_ref() => return Ok(e),
-                Event::Hello { id: Some(i), .. } if Some(i) == id.as_ref() => return Ok(e),
-                Event::Dial { id: Some(i), .. } if Some(i) == id.as_ref() => return Ok(e),
-                Event::Status { id: Some(i), .. } if Some(i) == id.as_ref() => return Ok(e),
-                _ => {}
+                Err(format!(
+                    "the modem refused {op}: {code}{}",
+                    text.as_deref()
+                        .map(|t| format!(" ({t})"))
+                        .unwrap_or_default()
+                ))
             }
+            Event::Ok { id: i } if id == Some(i) => Ok(Some(e)),
+            Event::Hello { id: Some(i), .. } if id == Some(i) => Ok(Some(e)),
+            Event::Dial { id: Some(i), .. } if id == Some(i) => Ok(Some(e)),
+            Event::Status { id: Some(i), .. } if id == Some(i) => Ok(Some(e)),
+            _ => Ok(None),
         }
     }
 
@@ -1820,6 +1900,12 @@ fn call_traced(
         if let Err(why) = c.park(opts.dial_hz, false, &signs, say) {
             tell(say, &why);
         }
+    }
+    if asked(opts.hang_up.as_ref()).is_some() {
+        if let Some(c) = companion.take() {
+            c.release(false, say);
+        }
+        return Err("you stopped the call".into());
     }
     let (mut modem, me) = match Modem::open(store, opts, &[]) {
         Ok(m) => m,

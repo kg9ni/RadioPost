@@ -39,6 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use radiopost::ContentId;
 use radiopost::cbor::Value as Cbor;
@@ -151,6 +152,9 @@ struct Activity {
     /// The operator asked the call or session under way to end (**Stop calling**,
     /// **Disconnect**, **Abort**): `disconnect` or `abort`, until it has.
     stopping: Option<&'static str>,
+    /// When [`Activity::stopping`] was set: a second Stop, or a long wait, frees the page if the
+    /// session thread is stuck opening the modem (KG9NI 2026-12-08).
+    stopping_at: Option<Instant>,
     /// The last call or session ended because the operator said so: `failed` says how, and the
     /// page shows it as stopped, not failed.
     stopped: bool,
@@ -2182,7 +2186,8 @@ impl Panel {
             self.learn_modem(&told, false);
         }
         let modem = self.modem_view();
-        let a = lock(&self.activity);
+        let mut a = lock(&self.activity);
+        Self::free_stuck_stop(&mut a);
         Ok(json!({
             "me": me, "device": device, "trusted": trusted, "post_office": store.post_office,
             "modem": modem,
@@ -3053,6 +3058,7 @@ impl Panel {
         a.listen = state == "listening";
         a.held = None;
         a.stopping = None;
+        a.stopping_at = None;
         a.stopped = false;
         Ok(())
     }
@@ -3081,6 +3087,10 @@ impl Panel {
     /// stopped by either word; an abort after a disconnect still under way ends the link at once.
     /// Listening goes on after a session ended so: **Listening for P2P** is its own switch.
     ///
+    /// A second Stop while already stopping frees the page at once if the session thread is stuck
+    /// opening the modem (hello/claim with no answer). The thread still hears the word when it
+    /// wakes; wait a moment before calling again.
+    ///
     /// # Errors
     ///
     /// No call or session is under way.
@@ -3090,11 +3100,44 @@ impl Panel {
             return Err("no call or session is under way".into());
         }
         self.hang_up.ask(how);
+        if a.stopping.is_some() {
+            let line = "you stopped the call (page cleared — wait a moment before calling again)"
+                .to_owned();
+            radiopost::logfile::line(&line);
+            a.log.push(line.clone());
+            a.state = "idle";
+            a.stopping = None;
+            a.stopping_at = None;
+            a.stopped = true;
+            a.failed = Some(line);
+            return Ok(());
+        }
         a.stopping = Some(match self.hang_up.asked() {
             Some(session::Stop::Abort) => "abort",
             _ => "disconnect",
         });
+        a.stopping_at = Some(Instant::now());
         Ok(())
+    }
+
+    /// If Stop has been waiting too long, free the page (session thread may still be waking).
+    fn free_stuck_stop(a: &mut Activity) {
+        const STUCK: Duration = Duration::from_secs(15);
+        let Some(at) = a.stopping_at else {
+            return;
+        };
+        if at.elapsed() < STUCK || !matches!(a.state, "calling" | "session") {
+            return;
+        }
+        let line =
+            "stopped: the page was stuck waiting on the modem — try the call again".to_owned();
+        radiopost::logfile::line(&line);
+        a.log.push(line.clone());
+        a.state = "idle";
+        a.stopping = None;
+        a.stopping_at = None;
+        a.stopped = true;
+        a.failed = Some(line);
     }
 
     /// What a call or listening runs with: the modem, which becomes the app's modem between calls
@@ -3159,6 +3202,7 @@ impl Panel {
                 Err(e) => (Some(e), hang_up.asked().is_some()),
             };
             a.stopping = None;
+            a.stopping_at = None;
             if let Some(why) = &a.failed {
                 let line = format!("ended: {why}");
                 radiopost::logfile::line(&line);
@@ -3201,6 +3245,7 @@ impl Panel {
                         a.remote = Some(who);
                         a.failed = None;
                         a.stopping = None;
+                        a.stopping_at = None;
                         a.stopped = false;
                         *rings.lock().unwrap_or_else(PoisonError::into_inner) =
                             session::Live::default();
@@ -3211,6 +3256,7 @@ impl Panel {
                             Err(e) => (Some(e), a.stopping.is_some()),
                         };
                         a.stopping = None;
+                        a.stopping_at = None;
                         if let Some(why) = &a.failed {
                             let line = format!("ended: {why}");
                             radiopost::logfile::line(&line);
@@ -3230,6 +3276,8 @@ impl Panel {
             a.listen = false;
             a.held = None;
             a.listening_at = None;
+            a.stopping = None;
+            a.stopping_at = None;
         });
         Ok(json!({}))
     }
