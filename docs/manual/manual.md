@@ -5,9 +5,9 @@
 | | |
 |---|---|
 | **Status** | Current |
-| **Version** | 1.97.0 |
-| **Updated** | 2026-12-07 |
-| **Describes** | RadioPost 0.1.0-beta.52 |
+| **Version** | 1.98.0 |
+| **Updated** | 2026-12-08 |
+| **Describes** | RadioPost 0.1.0-beta.53 |
 | **Licence** | CC BY 4.0 |
 
 This manual shows you how to send and receive email by radio with RadioPost, how to run a
@@ -2720,6 +2720,11 @@ Aether hears none of their frames, so the gateway keeps the radio still for them
   holds on 7.101 MHz: a call may be arriving on data2g://127.0.0.1:8500*. A call one of them answers
   without saying so first holds it too: *the scan holds on 7.101 MHz: N1CALL called on
   mercury://127.0.0.1:8400*.
+- Data2G says a call is arriving a second or more after it heard it, and the scan may have moved
+  the radio meanwhile. When that word comes within a second of a move, the gateway holds the scan
+  on the dial the radio just left and puts the radio back there. The log says *the radio goes
+  back to 3.590 MHz, where the call was heard: the scan had just moved it to 7.101 MHz*. RadioPost
+  Gateway 0.1.0-beta.52 and earlier left the radio on the new dial, and the call was lost.
 - When the call comes to nothing, or its session is over, the gateway scans again 15 seconds
   later, so a caller's next try is still heard there. The log says *scanning again: 7.101, 3.590
   MHz*.
@@ -3945,7 +3950,8 @@ manual in the same commit. The rule is in `CONTRIBUTING.md`.
 | 1.91.0 | 2026-12-06 | Section 19, *When a scan stops*: a radio that answers nothing, because rigctld has closed or the radio is off, no longer ends the scan from Aether 0.2.0-beta.193 on; Aether waits and goes on when the radio answers again. |
 | 1.92.0 | 2026-12-06 | Section 4, *Installing RadioPost*: on macOS, the app is opened the first time from **System Settings**, **Privacy & Security**, **Open Anyway**; the macOS apps now carry an ad-hoc signature. RadioPost 0.1.0-beta.51 and earlier, which carried none, are said to be damaged on a Mac with Apple Silicon, and the section gives the Terminal command that opens them. Control-click, **Open** had been the advice: it does not open an app macOS calls damaged, and macOS 15 dropped it. |
 | 1.93.0 | 2026-12-07 | When RadioPost starts, it asks whether to listen for P2P: **Listen for P2P** or **Not now**, and **Ask each time RadioPost starts** (§6, §10, new Figure 27; later figures renumbered). §12: *When RadioPost starts*, whose **Ask whether to listen for P2P** turns the question off and on. §37, §39, §40 to match. |
-| 1.94.0 | 2026-12-06 | §8.2: with Aether as the modem, RadioPost parks a scanning host, listens on the dial before a call, and refuses the call if Aether still says the channel is busy (instead of keying over traffic). |
-| 1.95.0 | 2026-12-06 | §8.4 and §8.5: with Mercury or Data2G, RadioPost listens a few seconds before a call and refuses if the modem still says the channel is busy (same idea as Aether; `RADIOPOST_LISTEN_BEFORE_CALL_S`, default 5). |
-| 1.96.0 | 2026-12-06 | §10: **Listen for P2P** parks the dial (Aether's radio lease) until you switch it off, so a scanning host does not move the radio while you answer. |
-| 1.97.0 | 2026-12-06 | §8.4, §8.5, §10: Mercury or Data2G work without Aether; if Aether is on the same radio it is an optional lease companion (park linbpq, set the dial). Change **Modem** while open to hot-swap; Listen for P2P stops so the old modem is released. `RADIOPOST_LEASE_AETHER` (default `ws://127.0.0.1:8515`, or `off`). |
+| 1.94.0 | 2026-12-08 | Section 18, *Scanning with more than one modem*: when Data2G's word of a call comes within a second of a scan's move, the gateway holds the scan on the dial the radio just left and puts the radio back there, and the log says so. From KK4ODA-1's sessions of 2026-12-07, where 8 of 145 holds left the radio on the dial the scan had just moved to. |
+| 1.95.0 | 2026-12-06 | §8.2: with Aether as the modem, RadioPost parks a scanning host, listens on the dial before a call, and refuses the call if Aether still says the channel is busy (instead of keying over traffic). |
+| 1.96.0 | 2026-12-06 | §8.4 and §8.5: with Mercury or Data2G, RadioPost listens a few seconds before a call and refuses if the modem still says the channel is busy (same idea as Aether; `RADIOPOST_LISTEN_BEFORE_CALL_S`, default 5). |
+| 1.97.0 | 2026-12-06 | §10: **Listen for P2P** parks the dial (Aether's radio lease) until you switch it off, so a scanning host does not move the radio while you answer. |
+| 1.98.0 | 2026-12-06 | §8.4, §8.5, §10: Mercury or Data2G work without Aether; if Aether is on the same radio it is an optional lease companion (park linbpq, set the dial). Change **Modem** while open to hot-swap; Listen for P2P stops so the old modem is released. `RADIOPOST_LEASE_AETHER` (default `ws://127.0.0.1:8515`, or `off`). |
