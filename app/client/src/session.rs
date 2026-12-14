@@ -475,6 +475,12 @@ struct Modem {
 }
 
 impl Modem {
+    /// Whether the modem works an FM channel (`Aether FM`, `VARA FM`): its radio is set to FM,
+    /// and a call asks it for no bandwidth.
+    fn on_fm(&self) -> bool {
+        matches!(modem_kind(&self.said_name), Some("aether-fm" | "vara-fm"))
+    }
+
     fn open(store: &Store, opts: &Options, extra: &[String]) -> Result<(Modem, String), Error> {
         let me = store.me()?;
         let mut modem = Modem::reach(store, opts)?;
@@ -826,7 +832,7 @@ impl Modem {
             return Ok(None);
         };
         if !self.caps.dial {
-            tell(say, &by_hand(hz));
+            tell(say, &by_hand(hz, self.on_fm()));
             return Ok(None);
         }
         let read = self.host.dial();
@@ -877,10 +883,11 @@ const TUNE_BACK_PATIENCE: Duration = Duration::from_secs(30);
 
 /// What the operator is told when the modem cannot set the radio's dial (RP-4 §4.1): which dial
 /// to set, by hand. The mobile of 2026-11-17, keyed by RTS with no CAT, was such a radio.
-fn by_hand(hz: u64) -> String {
+fn by_hand(hz: u64, fm: bool) -> String {
     format!(
-        "set the radio to {} MHz USB by hand: your modem cannot change the frequency",
-        mhz(hz)
+        "set the radio to {} MHz {} by hand: your modem cannot change the frequency",
+        mhz(hz),
+        if fm { "FM" } else { "USB" }
     )
 }
 
@@ -1103,7 +1110,7 @@ impl Modem {
             return;
         };
         if !self.caps.dial {
-            tell(say, &by_hand(hz));
+            tell(say, &by_hand(hz, self.on_fm()));
             return;
         }
         let at = self.where_now().unwrap_or_default();
@@ -1143,7 +1150,7 @@ impl Modem {
         if !self.caps.dial {
             return Ok(Picked {
                 tuned: Tuned::ByHand,
-                said: by_hand(hz),
+                said: by_hand(hz, self.on_fm()),
                 tone: keys_tone,
             });
         }
@@ -1558,6 +1565,12 @@ fn refused(
             )
         }
         SessionEvent::Refused(_) if stats.not_a_station => return,
+        // a post office this computer holds no key for (RP-1 §7.3): said with the way out, as
+        // the mountain's client of 2026-12-14 refused KK4ODA when its DNS lookups had failed
+        SessionEvent::Refused(code @ radiopost::error::ErrorCode::UnknownPostOffice) => format!(
+            "refused the other station: {code} (this computer trusts no key for its post office; \
+             `radiopost trust DOMAIN KEY` adds the key its DNS record gives)"
+        ),
         SessionEvent::Refused(code) => format!("refused the other station: {code}"),
         _ => return,
     };
@@ -2092,12 +2105,17 @@ fn call_bandwidth(
     opts: &Options,
     say: &mut dyn FnMut(&str),
 ) -> Option<i64> {
-    if kind == Kind::Station {
-        return opts.bandwidth;
+    // an FM modem runs one channel width, which is no modem's bandwidth: a P2P call that asked
+    // the panel's 2300 Hz of Aether FM was refused `unsupported` (Phase F, 2026-12-14)
+    if modem.on_fm() {
+        return None;
     }
-    let wanted = opts
-        .bandwidth
-        .or_else(|| store.bandwidth_of(remote, opts.dial_hz?))?;
+    let wanted = if kind == Kind::Station {
+        opts.bandwidth?
+    } else {
+        opts.bandwidth
+            .or_else(|| store.bandwidth_of(remote, opts.dial_hz?))?
+    };
     let offered = &modem.caps.bandwidths;
     if offered.contains(&wanted) {
         return Some(wanted);
@@ -3035,11 +3053,20 @@ mod tests {
     use rpmi::host::Event;
     use serde_json::json;
 
-    use super::{Live, Store, left_behind, modem_kind, station_call_s};
+    use super::{Live, Store, by_hand, left_behind, modem_kind, station_call_s};
 
     /// What a station-to-station session leaves in the outbox is said in plain words: in the
     /// window each message's subject and address and the station's own address, in the file
     /// neither, and past three messages a count (2026-11-29, a message to a Gmail address).
+    #[test]
+    fn a_radio_set_by_hand_is_told_its_mode() {
+        assert_eq!(
+            by_hand(145_530_000, true),
+            "set the radio to 145.530 MHz FM by hand: your modem cannot change the frequency"
+        );
+        assert!(by_hand(7_101_000, false).contains("7.101 MHz USB by hand"));
+    }
+
     #[test]
     fn mail_a_station_does_not_take_is_said_in_plain_words() {
         let at = "kk4oda@radiopost.org";
