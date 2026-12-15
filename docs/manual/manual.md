@@ -5,9 +5,9 @@
 | | |
 |---|---|
 | **Status** | Current |
-| **Version** | 1.101.0 |
+| **Version** | 1.103.0 |
 | **Updated** | 2026-12-14 |
-| **Describes** | RadioPost 0.1.0-beta.56 |
+| **Describes** | RadioPost 0.1.0-beta.58 |
 | **Licence** | CC BY 4.0 |
 
 This manual shows you how to send and receive email by radio with RadioPost, how to run a
@@ -359,6 +359,9 @@ The form is replaced by *Applied for …*. Leave RadioPost open. It asks the pos
 minute, and takes the credential as soon as the operators approve. To ask at once, click
 **Check now**.
 
+A test post office, such as the public test service, approves every application as it arrives.
+RadioPost then takes the credential at once and says *Approved: …*, with no wait.
+
 ![The Applied for box, with Check now and Forget it](screens/client-applied.png)
 
 *Figure 6. An application waiting for the operators.*
@@ -391,6 +394,33 @@ once.
 
 If it ever runs out, Setup says so in red. Ask your operator for a new code and click **Enroll
 again with a new code**.
+
+### 5.5 Adding another of your devices
+
+Once one computer is enrolled, it can let your other computers and phones join the same account
+with no code from the operator. The enrolled one makes a **grant**: a long text, good for one
+device and for 10 minutes. Each device gets its own key and its own credential.
+
+1. On the enrolled computer, in **Setup**, click **Add a device**. The grant appears with the time
+   it runs out. Click **Copy**.
+2. Bring the text to the new device: paste it into a message to yourself, a note shared between
+   your devices, or a file. Never send it by radio: anyone who has it before it is used can add a
+   device to your account.
+3. On the new device, open RadioPost. On **Setup**, under *Enroll with your post office*, choose
+   **Another of my devices**, paste the grant into **Grant**, and click **Enroll**.
+
+The new device takes the address, callsign and rights of the one that made the grant. It finds
+the post office from the grant itself. Setup says *… added at … by another of its devices*.
+
+| RadioPost says | What it means | What to do |
+|---|---|---|
+| *that is not a device grant* | Part of the text is missing. | Copy the whole grant again. |
+| *refused (403 not-authorized)* | The grant ran out, was used already, or came from a gateway's credential. | Make a new grant. |
+| *refused (403 refused-by-policy)* | The post office's operators turned grants off. | Ask the operator for a code ([5.1](#51-with-a-code-from-the-operator)). |
+| *refused (… credential-revoked)* | The device that made the grant was revoked. | Make the grant on another enrolled device, or ask for a code. |
+
+On the command line, `radiopost grant` prints a grant and `radiopost enroll --grant TEXT` uses
+it.
 
 ---
 
@@ -1656,7 +1686,8 @@ Click **Setup** at the bottom of the left-hand column.
 ### Enroll with your post office
 
 Says whom this computer is enrolled as, and until when. **Enroll again with a new code** is for a
-credential that ran out or was revoked. **Add another callsign** and **Remove this callsign** are
+credential that ran out or was revoked. **Add a device** makes a grant for another of your devices
+([section 5.5](#55-adding-another-of-your-devices)). **Add another callsign** and **Remove this callsign** are
 here too ([section 11](#11-working-several-callsigns)).
 
 ### Post office
@@ -3190,7 +3221,9 @@ Every account, one a row:
   marks the one you are using. A revoked one is crossed out. A key that holds more than one
   credential says how many, such as *3 credentials*: a gateway registered more than once, or a
   computer that renewed its credential. The older ones run until they expire. Point at the date
-  to see each credential's serial and end.
+  to see each credential's serial and end. *added by a device* marks one that another of the
+  account's devices added with a grant ([section 5.5](#55-adding-another-of-your-devices));
+  revoking the device that added it leaves it working.
 - **Waiting**: messages waiting for the account's next call to a gateway.
 - **Mailbox**: *Yes* when the mail server has the account's mailbox, with **New password**, and
   *none* in red when it does not. Without one, email from outside is refused for the account.
@@ -3213,7 +3246,9 @@ above. Their RadioPost devices are not affected: they do not use this password.
 credential of that device key stops working, however many the line counts: it can no longer log
 in or call a gateway. Gateways
 learn of it from the post office's list of revoked credentials. The account itself stays; give
-its owner a code for their new computer ([section 28](#28-codes)).
+its owner a code for their new computer ([section 28](#28-codes)), or let them add it from another
+of their devices ([section 5.5](#55-adding-another-of-your-devices)). Revoking a device also ends
+any grant it made that was not used yet.
 
 Revoking the computer you are using takes the desk away from it: the button says so first.
 Revoking a gateway's line stops the gateway until its operator registers it again. To take a
@@ -3472,6 +3507,17 @@ when they are older than 180 days.
 application then waits on the Applications tab. It saves as soon as you tick it. Untick it to close
 applications: only the codes you make then let anyone in, and the client tells applicants *it
 takes no applications*.
+
+On a test post office whose `config.json` says `"approval": "automatic"`, the note says each
+application is approved as it comes ([the server guide](../user/post-office.md)).
+
+### Devices
+
+**Users add their own devices** lets a device that is enrolled add another of its owner's devices
+to the same account with a grant ([section 5.5](#55-adding-another-of-your-devices)), with no code
+from you. It is on unless you untick it, and saves at once. Every device still shows under
+**Accounts**, with the device that added it, and **Revoke** works on each. Untick it and a new
+device needs a code from you; the client tells the user *refused-by-policy*.
 
 ### Licence lookups
 
@@ -3962,7 +4008,9 @@ manual in the same commit. The rule is in `CONTRIBUTING.md`.
 | 1.95.0 | 2026-12-13 | Section 18, **Channels**: RadioPost Gateway offers **Aether FM** as a channel's modem, with 12.5 or 25 kHz, for trials of Aether's FM air; FM channels are never scanned. |
 | 1.96.0 | 2026-12-14 | Section 8.2 and the message table: on an FM channel the client says *Set the radio to … MHz FM by hand*, not *USB*, and a call on Aether FM or VARA FM, a station call included, names no bandwidth (Aether FM had refused the P2P call of 2026-12-14 as *unsupported*). The message table explains *unknown-post-office* and how to add the key. |
 | 1.97.0 | 2026-12-14 | The message table: when DNS gives no key for your own post office, RadioPost fetches it from the post office's address you enrolled at, when you enroll and every hour while it runs. |
-| 1.98.0 | 2026-12-06 | §8.2: with Aether as the modem, RadioPost parks a scanning host, listens on the dial before a call, and refuses the call if Aether still says the channel is busy (instead of keying over traffic). |
-| 1.99.0 | 2026-12-06 | §8.4 and §8.5: with Mercury or Data2G, RadioPost listens a few seconds before a call and refuses if the modem still says the channel is busy (same idea as Aether; `RADIOPOST_LISTEN_BEFORE_CALL_S`, default 5). |
-| 1.100.0 | 2026-12-06 | §10: **Listen for P2P** parks the dial (Aether's radio lease) until you switch it off, so a scanning host does not move the radio while you answer. |
-| 1.101.0 | 2026-12-06 | §8.4, §8.5, §10: Mercury or Data2G work without Aether; if Aether is on the same radio it is an optional lease companion (park linbpq, set the dial). Change **Modem** while open to hot-swap; Listen for P2P stops so the old modem is released. `RADIOPOST_LEASE_AETHER` (default `ws://127.0.0.1:8515`, or `off`). |
+| 1.98.0 | 2026-12-14 | Section 5.5: a device adds another of the owner's devices with a grant (Setup's **Add a device**, **Another of my devices**; `radiopost grant`, `enroll --grant`), RP-5 1.11.0 §6.10. Section 27: *added by a device*, and revoking a device ends its unused grants. Section 34: **Devices** (**Users add their own devices**), and the note of a test post office that approves applications by itself. |
+| 1.99.0 | 2026-12-14 | Section 5.2: on a test post office that approves applications as they arrive, RadioPost takes the credential at once. |
+| 1.100.0 | 2026-12-06 | §8.2: with Aether as the modem, RadioPost parks a scanning host, listens on the dial before a call, and refuses the call if Aether still says the channel is busy (instead of keying over traffic). |
+| 1.101.0 | 2026-12-06 | §8.4 and §8.5: with Mercury or Data2G, RadioPost listens a few seconds before a call and refuses if the modem still says the channel is busy (same idea as Aether; `RADIOPOST_LISTEN_BEFORE_CALL_S`, default 5). |
+| 1.102.0 | 2026-12-06 | §10: **Listen for P2P** parks the dial (Aether's radio lease) until you switch it off, so a scanning host does not move the radio while you answer. |
+| 1.103.0 | 2026-12-06 | §8.4, §8.5, §10: Mercury or Data2G work without Aether; if Aether is on the same radio it is an optional lease companion (park linbpq, set the dial). Change **Modem** while open to hot-swap; Listen for P2P stops so the old modem is released. `RADIOPOST_LEASE_AETHER` (default `ws://127.0.0.1:8515`, or `off`). |

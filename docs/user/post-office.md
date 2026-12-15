@@ -5,9 +5,9 @@
 | | |
 |---|---|
 | **Status** | Current |
-| **Version** | 1.9.1 |
-| **Updated** | 2026-12-10 |
-| **Describes** | RadioPost 0.1.0-beta.56 |
+| **Version** | 1.10.0 |
+| **Updated** | 2026-12-14 |
+| **Describes** | RadioPost 0.1.0-beta.58 |
 | **Licence** | CC BY 4.0 |
 
 This guide shows a club or a group how to run its own RadioPost post office: rent a server, set it
@@ -198,7 +198,7 @@ moment; it says so and waits.
 1. **Download the RadioPost tools** onto the server:
 
    ```
-   curl -LO https://github.com/KK4ODA/RadioPost/releases/download/v0.1.0-beta.56/radiopost-tools-linux-x64.zip
+   curl -LO https://github.com/KK4ODA/RadioPost/releases/download/v0.1.0-beta.58/radiopost-tools-linux-x64.zip
    apt-get install -y unzip
    unzip radiopost-tools-linux-x64.zip
    ```
@@ -1104,7 +1104,7 @@ errors.
 
 ```
 apt install -y unzip
-curl -LO https://github.com/KK4ODA/RadioPost/releases/download/v0.1.0-beta.56/radiopost-tools-linux-x64.zip
+curl -LO https://github.com/KK4ODA/RadioPost/releases/download/v0.1.0-beta.58/radiopost-tools-linux-x64.zip
 unzip radiopost-tools-linux-x64.zip
 install -m 0755 radiopost-tools-linux-x64/radiopost-po /usr/local/bin/
 useradd --system --home-dir /var/lib/radiopost --create-home --shell /usr/sbin/nologin radiopost
@@ -1168,6 +1168,8 @@ email settings:
 | `smtp` | none | Stalwart's submission port: `smtps://` on 465, or `smtp://…?tls=required` on 587. Without it, outgoing email waits on the desk's **Mail out**. |
 | `info.max_email_bytes` | 10 MB | The largest email the door takes. |
 | `info.max_air_bytes` | 64 kB | The largest message for the radio. Larger attachments are held until a user asks for them by radio. |
+| `info.device_grants` | on | A user's enrolled device may add another of the user's devices with a grant (RP-5 §6.10), with no operator. `false` turns it off, as the desk's *Settings, Devices* does. A device revoked ends the grants it made. |
+| `info.approval` | none | `"automatic"` approves each application as it comes, with send and receive (RP-5 §6.7). For a test post office only, with applications open: never on one whose API DNS publishes. |
 | `compress` | `true` | Messages for the radio go compressed when that makes them smaller: a page of text takes a quarter to a half less air time. |
 
 It also holds `known`, `blocked` and `resolver` for other post offices (chapter 13), and
@@ -1297,3 +1299,4 @@ drawn by `tools/figures/server.py`; its screenshots of the desk are the user's m
 | 1.8.0 | 2026-12-02 | Chapter 9 *A gateway's credentials*: each registration issues one, the desk shows them as one line a key, a gateway from 0.1.0-beta.48 updates its record without a new one (RP-5 1.10.0 §6.4), and **Revoke** on that line stops the gateway. |
 | 1.9.0 | 2026-12-05 | Mail programs find their settings from a user's address: the installer asks for a CNAME `autoconfig.radiopost.org` beside the A record in step 2, lists it in step 7, and its Caddyfile gains a site that passes Stalwart's settings file on and answers `404` to the rest (section 18.2, chapter 17, figure 4). The check notes when that name does not give mail programs IMAP on 993 and SMTP on 465. Chapter 10 adds it to a post office set up before 0.1.0-beta.51; troubleshooting has the error a mail program shows when it sends through 993. A user's Thunderbird had its outgoing server on 993, and could not send. |
 | 1.9.1 | 2026-12-10 | Chapter 22 no longer lists email to a list as not built: chapter 9's *Email to a list* has described it since 1.7.0 (RP-6 1.5.0 §2.7). |
+| 1.10.0 | 2026-12-14 | Chapter 19 lists `info.device_grants` (users add their own devices, RP-5 1.11.0 §6.10) and `info.approval` (automatic approval on a test post office, §6.7). |

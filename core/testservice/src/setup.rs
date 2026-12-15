@@ -50,7 +50,10 @@ pub fn post_office(settings: &Settings, url: &str) -> Result<Arc<Running>, Strin
             not_before: 0,
             not_after: u64::MAX,
             post_offices: Vec::new(),
-            applications: None,
+            // RP-5 §6.7: a client made for a test applies and has a credential at once
+            applications: Some("open".into()),
+            approval: Some("automatic".into()),
+            device_grants: None,
         },
         known: Vec::new(),
         blocked: Vec::new(),

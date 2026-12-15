@@ -4912,6 +4912,7 @@ function showEnrollment(me) {
   $("enroll-title").textContent = me && !expired ? "Enrolled with your post office" : "Enroll with your post office";
   $("enroll-fields").hidden = !open;
   $("enroll-again").hidden = open;
+  $("grant-make").hidden = open || !me || expired;
   showJoin();
   const form = $("enroll");
   if (me && open && !form.contains(document.activeElement)) {
@@ -4925,7 +4926,9 @@ async function enroll(event) {
   const form = $("enroll");
   const applying = joinBy() === "apply";
   try {
-    const r = applying
+    const r = joinBy() === "grant"
+      ? await api("enroll", {grant: form.grant.value.trim()})
+      : applying
       ? await api("apply", {
         address: addressOf(form.address.value), operator: form.operator.value,
         name: form.name.value,
@@ -4958,16 +4961,25 @@ function joinBy() {
 }
 
 function showJoin() {
-  const applying = joinBy() === "apply";
+  const by = joinBy();
+  const applying = by === "apply";
+  const granted = by === "grant";
   const form = $("enroll");
-  for (const l of form.querySelectorAll(".by-code")) l.hidden = applying;
+  for (const l of form.querySelectorAll(".by-code")) l.hidden = by !== "code";
   for (const l of form.querySelectorAll(".by-apply")) l.hidden = !applying;
-  form.code.required = !applying;
+  for (const l of form.querySelectorAll(".by-grant")) l.hidden = !granted;
+  for (const l of form.querySelectorAll(".not-grant")) l.hidden = granted;
+  form.code.required = by === "code";
   form.name.required = applying;
   form.contact.required = applying;
+  form.grant.required = granted;
+  form.address.required = !granted;
+  form.operator.required = !granted;
   $("join-note").textContent = applying
     ? "Ask your post office for an account. Its operators check your licence and decide; this client takes the credential when they approve. Over the Internet."
-    : "Your post office's operator gives you a one-time code once they have seen your licence. Over the Internet.";
+    : granted
+      ? "On the device that is enrolled, press Add a device in Setup and copy the grant here. It names the account and the post office. Over the Internet."
+      : "Your post office's operator gives you a one-time code once they have seen your licence. Over the Internet.";
   $("enroll-go").textContent = applying ? "Apply" : ($("enrolled").hidden ? "Enroll" : "Enroll again");
   $("enroll-go").title = applying
     ? "Make this device's key if needed and send the application, signed with it"
@@ -5324,7 +5336,9 @@ function drawAccounts() {
       const mine = d.device === myDevice;
       const gateway = d.shown.some((c) => c.flags & GATEWAY_FLAG);
       const day = (c) => new Date(c.expires * 1000).toLocaleDateString();
-      const each = d.all.map((c) => `${c.serial}: ${c.operator}, until ${day(c)}${c.revoked ? ", revoked" : ""}`);
+      const each = d.all.map((c) => `${c.serial}: ${c.operator}, until ${day(c)}${c.revoked ? ", revoked" : ""}`
+        + (c.granted_by ? `, added by the device of credential ${c.granted_by}` : ""));
+      const added = d.shown.find((c) => c.granted_by);
       return el("div", {class: `dev${d.live.length ? "" : " revoked"}`},
         el("span", {class: "mono", text: [...new Set(d.shown.map((c) => c.operator))].join(", ")}),
         el("span", {text: `until ${day(d.last)}`, title: `Device key ${d.device}\nCredential ${each.join("\nCredential ")}`}),
@@ -5332,6 +5346,8 @@ function drawAccounts() {
           title: gateway
             ? "The gateway was registered more than once: each registration issued a credential for the same key, and the older ones run until they expire. Revoke takes them all"
             : "A renewal issues a new credential for the same key, and the old one runs until it expires. Revoke takes them all"}) : null,
+        added ? el("span", {class: "note", text: "added by a device",
+          title: `Another of the account's devices added it with a device grant (credential ${added.granted_by}). Revoking that device leaves this one`}) : null,
         mine ? el("span", {class: "pill", text: "this computer", title: "The device you are using now"}) : null,
         !d.live.length ? el("span", {text: "revoked"}) : el("button", {class: "quiet danger", type: "button", text: "Revoke",
           title: mine
@@ -5884,6 +5900,13 @@ async function renderOfficeSettings() {
   $("o-take-note").textContent = s.applications === "open"
     ? "Licensees can apply from the RadioPost client. Each application waits here for you."
     : "Closed: only the codes you make let anyone in.";
+  $("o-grants").checked = s.device_grants !== false;
+  $("o-grants-note").textContent = s.device_grants !== false
+    ? "A device of an account adds another with Setup's Add a device. Each shows under Accounts, with the device that added it."
+    : "Off: a new device needs a code from you.";
+  if (s.approval === "automatic") {
+    $("o-take-note").textContent = "A test post office: each application is approved as it comes (approval automatic in config.json).";
+  }
   const facts = [["Domains", (s.domains || []).join(", ")], ["Operators", (s.operators || []).join(", ")],
                  ["Contact", s.contact], ["API", s.base_url]];
   $("o-facts").replaceChildren(...facts.flatMap(([k, v]) => [el("dt", {text: k}), el("dd", {class: "mono", text: v || ""})]));
@@ -7170,6 +7193,22 @@ function wire() {
     $("cred-hex").value = "";
   });
   $("enroll").addEventListener("submit", enroll);
+  $("grant-make").addEventListener("click", async () => {
+    try {
+      const r = await api("grant", {});
+      $("grant-text").value = r.grant;
+      const until = new Date(r.expires * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+      $("grant-note").textContent = `Good until ${until}, for one device. On the new device, choose “Another of my devices” in Setup and paste it. Never send it by radio.`;
+      $("grant-made").hidden = false;
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+  $("grant-copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText($("grant-text").value); toast("Copied."); }
+    catch { $("grant-text").select(); toast("Select the grant and copy it.", true); }
+  });
+  $("grant-hide").addEventListener("click", () => { $("grant-made").hidden = true; });
   for (const radio of document.querySelectorAll("input[name=join]")) {
     radio.addEventListener("change", showJoin);
   }
@@ -7282,6 +7321,14 @@ function wire() {
       $("o-code-evidence").replaceChildren(evidenceBlock({evidence: e}));
     } catch (err) {
       toast(err.message, true);
+    }
+  });
+  $("o-grants").addEventListener("change", async () => {
+    try {
+      await desk("PUT", "/office/settings", {device_grants: $("o-grants").checked});
+      await renderOfficeSettings();
+    } catch (e) {
+      toast(e.message, true);
     }
   });
   $("o-take").addEventListener("change", async () => {
